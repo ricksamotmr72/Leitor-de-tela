@@ -20,7 +20,7 @@
     fontSize: 28, fontFamily: 'Verdana, Geneva, sans-serif', lineHeight: 1.7,
     letterSpacing: 0.02, wordSpacing: 0.1, maxWidth: 60,
     zoom: 1.5, view: 'text',
-    voice: 'auto', voiceVersion: 2, allVoices: false, rate: 1, pitch: 1, volume: 1, follow: true, hlSentence: true,
+    sync: {}, voice: 'auto', voiceVersion: 2, allVoices: false, rate: 1, pitch: 1, volume: 1, follow: true, hlSentence: true,
     lens: false, lensZoom: 2.5, lensSize: 320, lensShape: 'circle', lensMode: 'mouse',
     ruler: false, rulerHeight: 90,
   };
@@ -453,11 +453,24 @@
     requestOverlay(true);
   }
 
+  let wordRaf = 0;
   function setWord(i, forceScroll) {
+    // a troca do destaque é imediata; rolagem, lupa e régua ficam para o próximo quadro
     clearWordHl(); R.cur = i; drawWordHl();
-    followScroll(forceScroll);
-    if (document.activeElement !== $('pageInput')) $('pageInput').value = doc.words[i].p + 1;
-    requestOverlay(true);
+    if (forceScroll) { followScroll(true); }
+    else if (!wordRaf) {
+      wordRaf = requestAnimationFrame(() => {
+        wordRaf = 0;
+        if (R.cur < 0) return;
+        followScroll(false);
+        if (document.activeElement !== $('pageInput')) $('pageInput').value = doc.words[R.cur].p + 1;
+        requestOverlay(true);
+      });
+    }
+    if (forceScroll) {
+      if (document.activeElement !== $('pageInput')) $('pageInput').value = doc.words[i].p + 1;
+      requestOverlay(true);
+    }
     clearTimeout(R.saveTimer);
     R.saveTimer = setTimeout(() => store.set(doc.key, String(R.cur)), 1500);
   }
@@ -493,6 +506,25 @@
   // qualidade: vozes neurais "Natural" > outras online > vozes do computador
   const quality = (v) => (/natural|neural/i.test(v.name) ? 3 : isOnlineVoice(v) ? 2 : 1);
   const shortName = (v) => v.name.replace(/^Microsoft\s+/i, '').replace(/\s*-\s*(Portuguese|Português).*$/i, '').trim();
+  // correção de atraso da marcação (%), guardada por voz; velocidade de fala aprendida por voz
+  const SYNC_DEFAULT = 6;
+  const speedCal = {};
+  const syncFor = (v) => {
+    const x = S.sync && S.sync[v ? v.voiceURI : 'default'];
+    return typeof x === 'number' ? x : SYNC_DEFAULT;
+  };
+  function setSync(val) {
+    const v = effectiveVoice();
+    S.sync = Object.assign({}, S.sync, { [v ? v.voiceURI : 'default']: clamp(val, 0, 25) });
+    updateSyncUi();
+    saveSettings();
+    restartIfPlaying();
+  }
+  function updateSyncUi() {
+    const v = syncFor(effectiveVoice());
+    if (document.activeElement !== $('sync')) $('sync').value = v;
+    $('syncOut').textContent = v + '%';
+  }
   const voiceUsable = (v) => !isOnlineVoice(v) || (isOnline() && !failedOnline.has(v.voiceURI));
 
   /** Vozes exibidas no menu: português do Brasil (ou português, ou todas, se não houver). */
@@ -558,6 +590,7 @@
     fillVoiceSelect($('voiceTop'));
     fillVoiceSelect($('voice'));
     const eff = effectiveVoice();
+    updateSyncUi();
     const badge = $('netBadge');
     badge.className = 'net-badge ' + (isOnline() ? 'online' : 'offline');
     badge.textContent = isOnline() ? '🌐 Online' : '💻 Offline';
@@ -639,33 +672,49 @@
     const next = () => (w1 < sen.w1 ? speakSentence(si, w1 + 1) : speakSentence(si + 1));
     if (!txt.trim()) { next(); return; }
     const u = makeUtterance(txt);
-    let started = false, gotBoundary = false;
+    let started = false, gotBoundary = false, t0 = 0, lastK = -1;
+    const calKey = (voice ? voice.voiceURI : 'default') + '@' + S.rate;
+    const cps = speedCal[calKey] || 14 * S.rate; // caracteres por segundo (aprendido a cada frase)
+    const corr = 1 + syncFor(voice) / 100;       // correção de atraso escolhida para esta voz
 
-    // Algumas vozes (ex.: Google no Chrome) não informam a palavra atual: estima pelo tempo.
-    const wordDur = (k) => {
-      const w = wordText(idx[k]);
-      return (w.length + 1) / (14 * S.rate) * 1000 + (/[,;:.!?…]$/.test(w) ? 250 : 0);
-    };
-    const estimate = (k) => {
-      if (g !== R.gen || gotBoundary || k >= idx.length) return;
+    // mostra a palavra que contém o caractere c (nunca volta para trás dentro da fala)
+    const markChar = (c) => {
+      const k = clamp(upperBound(starts, c, (x) => x) - 1, 0, idx.length - 1);
+      if (k <= lastK) return;
+      lastK = k;
       if (idx[k] !== R.cur) setWord(idx[k]);
-      R.estTimer = setTimeout(() => estimate(k + 1), wordDur(k));
+    };
+
+    // Vozes que não informam a palavra atual (ex.: Google no Chrome): estima pelo tempo.
+    const estimate = () => {
+      if (g !== R.gen || gotBoundary) return;
+      markChar((performance.now() - t0) / 1000 * cps * corr);
+      R.estTimer = setTimeout(estimate, 50);
     };
 
     u.onstart = () => {
       if (g !== R.gen) return;
       started = true; clearTimeout(R.watchTimer);
-      setSentence(si); if (R.cur !== w0) setWord(w0);
-      R.estTimer = setTimeout(() => estimate(1), wordDur(0) + 300);
+      t0 = performance.now();
+      setSentence(si); lastK = 0; if (R.cur !== w0) setWord(w0);
+      R.estTimer = setTimeout(estimate, 400);
     };
     u.onboundary = (e) => {
       if (g !== R.gen || (e.name && e.name !== 'word')) return;
       gotBoundary = true; clearTimeout(R.estTimer);
-      const k = upperBound(starts, e.charIndex, (x) => x) - 1;
-      const wi = idx[Math.max(0, k)];
-      if (wi !== R.cur) setWord(wi);
+      // a correção adianta a marcação proporcionalmente ao avanço na frase,
+      // compensando vozes cujos eventos chegam cada vez mais atrasados
+      markChar(e.charIndex === 0 ? 0 : e.charIndex * corr + 0.5);
     };
-    u.onend = () => { if (g === R.gen && R.playing) { clearSpeechTimers(); next(); } };
+    u.onend = () => {
+      if (g !== R.gen) return;
+      const dur = (performance.now() - t0) / 1000;
+      if (started && dur > 0.8 && txt.length > 20) {
+        const measured = txt.trim().length / dur;
+        speedCal[calKey] = speedCal[calKey] ? speedCal[calKey] * 0.7 + measured * 0.3 : measured;
+      }
+      if (R.playing) { clearSpeechTimers(); next(); }
+    };
     u.onerror = (e) => {
       if (g !== R.gen || e.error === 'interrupted' || e.error === 'canceled') return;
       console.warn('Erro de voz:', e.error);
@@ -971,6 +1020,7 @@
       });
     }
     for (const id of ['rate', 'rate2']) $(id).addEventListener('input', (e) => setSetting('rate', parseFloat(e.target.value)));
+    $('sync').addEventListener('input', (e) => setSync(parseInt(e.target.value, 10)));
     for (const id of ['voice', 'voiceTop']) {
       $(id).addEventListener('change', (e) => {
         S.voice = e.target.value;
@@ -989,6 +1039,11 @@
   function stepSlider(id, dir) {
     const el = $(id);
     if (!el) return;
+    if (id === 'sync') {
+      setSync(syncFor(effectiveVoice()) + dir);
+      say('Correção de atraso: ' + syncFor(effectiveVoice()) + '%');
+      return;
+    }
     const key = SLIDER_KEY[id] || id;
     const step = parseFloat(el.step) || 1;
     const dec = (String(el.step).split('.')[1] || '').length;

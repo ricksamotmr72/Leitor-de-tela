@@ -144,6 +144,11 @@
     <label>Volume <output id="volumeOut"></output>
       <input type="range" id="volume" min="0" max="1" step="0.05">
     </label>
+    <label>Correção de atraso da marcação <output id="syncOut"></output>
+      <input type="range" id="sync" min="0" max="25" step="1">
+    </label>
+    <p class="hint">Se a marcação fica <strong>atrás</strong> da voz no fim das frases, aumente; se fica
+      <strong>à frente</strong>, diminua. O valor é guardado para cada voz.</p>
     <label class="check"><input type="checkbox" id="follow"> Rolar a tela acompanhando a leitura</label>
     <label class="check"><input type="checkbox" id="hlSentence"> Destacar a frase inteira</label>
     <button id="btnTestVoice">🔊 Testar voz</button>
