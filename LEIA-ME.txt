@@ -1,0 +1,37 @@
+LEITOR DE PDF ACESSÍVEL
+=======================
+
+COMO ABRIR
+  Dê dois cliques em "Abrir Leitor.bat" (ou abra o index.html no Edge ou no Chrome).
+  Depois clique em "Abrir PDF" ou arraste o arquivo para a janela.
+  Não precisa de internet nem de instalação.
+
+O QUE ELE FAZ
+  - Lê o PDF em voz alta e marca a palavra que está sendo lida (e a frase inteira)
+  - Clique em qualquer palavra para começar a ler a partir dela
+  - Modo Texto: o texto do PDF é reorganizado e você escolhe tamanho da fonte, tipo de
+    letra, espaçamento entre linhas, letras e palavras, e a largura da coluna
+  - Modo PDF: mostra o documento original com zoom, e a marcação acompanha a leitura
+  - Lupa: segue o mouse ou a palavra que está sendo lida (círculo, retângulo ou faixa)
+  - Régua de leitura: escurece a tela e deixa só uma faixa visível
+  - Temas: claro, escuro, sépia e dois de alto contraste; inverter cores; tons de cinza
+  - Lembra onde você parou em cada arquivo e guarda suas preferências
+
+ATALHOS
+  Espaço = ler/pausar   Esc = parar        Setas esquerda/direita = frase anterior/próxima
+  + / -  = fonte (ou zoom)  [ / ] = velocidade  PageUp/PageDown = página
+  M = Texto/PDF   L = lupa   R = régua   I = inverter   T = tema   S = ajustes   ? = ajuda
+  Alt + rodinha do mouse = aumento da lupa
+
+VOZES
+  Escolha a voz no menu 🗣 da barra superior (já mostra só português do Brasil).
+  - "Neste computador": funcionam sem internet.
+  - "Online — mais realistas" (★ = voz neural "Natural"): aparecem no Microsoft Edge com internet.
+  - "Automática": usa a melhor voz online quando há conexão e troca sozinha para a voz do
+    computador se a internet cair (e volta quando a conexão retorna).
+  Para instalar mais vozes no computador:
+  Configurações do Windows > Hora e idioma > Fala > Adicionar vozes.
+
+LIMITAÇÕES
+  PDFs digitalizados (que são só imagem, sem texto selecionável) não podem ser narrados:
+  dá para vê-los no modo PDF com a lupa, mas a narração precisaria de OCR.

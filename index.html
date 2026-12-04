@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Leitor de PDF Acessível</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body class="theme-light">
+
+<header id="toolbar" role="toolbar" aria-label="Barra de ferramentas">
+  <div class="group">
+    <button id="btnOpen" title="Abrir PDF (O)" aria-label="Abrir PDF">📂 <span>Abrir PDF</span></button>
+    <input type="file" id="fileInput" accept="application/pdf,.pdf" hidden>
+  </div>
+
+  <div class="group" role="group" aria-label="Narração">
+    <button id="btnPrev" title="Frase anterior (←)" aria-label="Frase anterior">⏮</button>
+    <button id="btnPlay" class="primary" title="Ler / Pausar (Espaço)" aria-label="Ler">▶ <span>Ler</span></button>
+    <button id="btnStop" title="Parar (Esc)" aria-label="Parar">⏹</button>
+    <button id="btnNext" title="Próxima frase (→)" aria-label="Próxima frase">⏭</button>
+    <div class="inline stepper" role="group" aria-label="Velocidade da voz" title="Velocidade da voz">
+      <span aria-hidden="true">🐢</span>
+      <button type="button" class="step-btn" data-target="rate" data-dir="-1" title="Mais devagar ([)" aria-label="Mais devagar">−</button>
+      <input type="range" id="rate" min="0.5" max="3" step="0.1" aria-label="Velocidade">
+      <button type="button" class="step-btn" data-target="rate" data-dir="1" title="Mais rápido (])" aria-label="Mais rápido">+</button>
+      <output id="rateOut">1.0x</output>
+    </div>
+    <label class="inline voice-pick" title="Voz da narração">🗣
+      <select id="voiceTop" aria-label="Voz da narração"></select>
+    </label>
+    <span id="netBadge" class="net-badge" role="status"></span>
+  </div>
+
+  <div class="group" role="group" aria-label="Visualização">
+    <div class="seg" role="radiogroup" aria-label="Modo de visualização">
+      <button id="viewText" role="radio" title="Modo texto: fonte ajustável (M)">📝 Texto</button>
+      <button id="viewPdf" role="radio" title="Modo PDF original (M)">📄 PDF</button>
+    </div>
+    <button id="btnFontDown" title="Diminuir fonte / zoom (-)" aria-label="Diminuir fonte">A−</button>
+    <button id="btnFontUp" title="Aumentar fonte / zoom (+)" aria-label="Aumentar fonte">A+</button>
+    <button id="btnLens" title="Lupa (L)" aria-pressed="false" aria-label="Lupa">🔍</button>
+    <button id="btnRuler" title="Régua de leitura (R)" aria-pressed="false" aria-label="Régua de leitura">📏</button>
+    <button id="btnInvert" title="Inverter cores (I)" aria-pressed="false" aria-label="Inverter cores">◐</button>
+    <button id="btnTheme" title="Trocar tema (T)" aria-label="Trocar tema">🎨</button>
+  </div>
+
+  <div class="group">
+    <label class="inline">Pág.
+      <input type="number" id="pageInput" min="1" value="1" aria-label="Ir para página">
+      <span id="pageTotal">/ 0</span>
+    </label>
+    <button id="btnSettings" title="Configurações (S)" aria-label="Configurações" aria-expanded="false">⚙ <span>Ajustes</span></button>
+    <button id="btnHelp" title="Atalhos (?)" aria-label="Atalhos de teclado">?</button>
+  </div>
+</header>
+
+<main id="viewer" tabindex="-1" aria-label="Documento">
+  <div id="welcome">
+    <h1>Leitor de PDF Acessível</h1>
+    <p>Abra um arquivo PDF clicando em <strong>📂 Abrir PDF</strong> ou arraste o arquivo para esta janela.</p>
+    <p>Funciona sem internet: o texto é lido pelas vozes instaladas no seu computador.</p>
+    <p>Pressione <kbd>?</kbd> para ver os atalhos de teclado.</p>
+  </div>
+  <div id="textView" hidden></div>
+  <div id="pdfView" hidden></div>
+</main>
+
+<aside id="settings" hidden aria-label="Configurações">
+  <div class="settings-head">
+    <h2>Configurações</h2>
+    <button id="btnCloseSettings" aria-label="Fechar configurações">✕</button>
+  </div>
+
+  <fieldset>
+    <legend>🎨 Aparência</legend>
+    <label>Tema
+      <select id="theme">
+        <option value="light">Claro</option>
+        <option value="dark">Escuro</option>
+        <option value="sepia">Sépia</option>
+        <option value="contrast">Alto contraste (amarelo/preto)</option>
+        <option value="contrast-white">Alto contraste (preto/branco)</option>
+      </select>
+    </label>
+    <label class="check"><input type="checkbox" id="invert"> Inverter cores</label>
+    <label class="check"><input type="checkbox" id="pdfDark"> Escurecer páginas no modo PDF</label>
+    <label class="check"><input type="checkbox" id="grayscale"> Tons de cinza</label>
+  </fieldset>
+
+  <fieldset>
+    <legend>🔤 Texto (modo Texto)</legend>
+    <label>Tamanho da fonte <output id="fontSizeOut"></output>
+      <input type="range" id="fontSize" min="12" max="96" step="2">
+    </label>
+    <label>Fonte
+      <select id="fontFamily">
+        <option value="Verdana, Geneva, sans-serif">Verdana</option>
+        <option value="Arial, Helvetica, sans-serif">Arial</option>
+        <option value="'Segoe UI', Tahoma, sans-serif">Segoe UI</option>
+        <option value="Tahoma, Geneva, sans-serif">Tahoma</option>
+        <option value="'Comic Sans MS', 'Comic Sans', cursive">Comic Sans (dislexia)</option>
+        <option value="Georgia, 'Times New Roman', serif">Georgia (serifada)</option>
+        <option value="Consolas, 'Courier New', monospace">Consolas (monoespaçada)</option>
+      </select>
+    </label>
+    <label>Espaçamento entre linhas <output id="lineHeightOut"></output>
+      <input type="range" id="lineHeight" min="1" max="3" step="0.1">
+    </label>
+    <label>Espaçamento entre letras <output id="letterSpacingOut"></output>
+      <input type="range" id="letterSpacing" min="0" max="0.3" step="0.02">
+    </label>
+    <label>Espaçamento entre palavras <output id="wordSpacingOut"></output>
+      <input type="range" id="wordSpacing" min="0" max="1" step="0.05">
+    </label>
+    <label>Largura da coluna <output id="maxWidthOut"></output>
+      <input type="range" id="maxWidth" min="30" max="200" step="5">
+    </label>
+  </fieldset>
+
+  <fieldset>
+    <legend>📄 Modo PDF</legend>
+    <label>Zoom <output id="zoomOut"></output>
+      <input type="range" id="zoom" min="0.5" max="4" step="0.25">
+    </label>
+  </fieldset>
+
+  <fieldset>
+    <legend>🗣 Voz</legend>
+    <label>Voz
+      <select id="voice"></select>
+    </label>
+    <label class="check"><input type="checkbox" id="allVoices"> Mostrar vozes de outros idiomas</label>
+    <p id="voiceWarn" class="warn" hidden></p>
+    <p class="hint">💡 <strong>Vozes mais realistas:</strong> no Microsoft Edge com internet aparecem as vozes
+      online "Natural" (ex.: Francisca, Antonio, Thalita). Na opção <em>Automática</em>, o leitor usa a melhor
+      voz online quando há conexão e passa sozinho para a voz do computador se a internet cair.</p>
+    <label>Velocidade <output id="rateOut2"></output>
+      <input type="range" id="rate2" min="0.5" max="3" step="0.1">
+    </label>
+    <label>Tom <output id="pitchOut"></output>
+      <input type="range" id="pitch" min="0.5" max="2" step="0.1">
+    </label>
+    <label>Volume <output id="volumeOut"></output>
+      <input type="range" id="volume" min="0" max="1" step="0.05">
+    </label>
+    <label class="check"><input type="checkbox" id="follow"> Rolar a tela acompanhando a leitura</label>
+    <label class="check"><input type="checkbox" id="hlSentence"> Destacar a frase inteira</label>
+    <button id="btnTestVoice">🔊 Testar voz</button>
+  </fieldset>
+
+  <fieldset>
+    <legend>🔍 Lupa e régua</legend>
+    <label>Aumento da lupa <output id="lensZoomOut"></output>
+      <input type="range" id="lensZoom" min="1.5" max="6" step="0.25">
+    </label>
+    <label>Tamanho da lupa <output id="lensSizeOut"></output>
+      <input type="range" id="lensSize" min="150" max="700" step="10">
+    </label>
+    <label>Formato
+      <select id="lensShape">
+        <option value="circle">Círculo</option>
+        <option value="rect">Retângulo</option>
+        <option value="bar">Faixa larga</option>
+      </select>
+    </label>
+    <label>A lupa segue
+      <select id="lensMode">
+        <option value="mouse">O mouse</option>
+        <option value="narration">A narração (palavra atual)</option>
+      </select>
+    </label>
+    <label>Altura da régua <output id="rulerHeightOut"></output>
+      <input type="range" id="rulerHeight" min="30" max="300" step="5">
+    </label>
+  </fieldset>
+
+  <button id="btnReset" class="danger">Restaurar padrões</button>
+</aside>
+
+<div id="lens" aria-hidden="true" hidden><div id="lensInner"></div></div>
+<div id="rulerTop" class="ruler-shade" aria-hidden="true" hidden></div>
+<div id="rulerBottom" class="ruler-shade" aria-hidden="true" hidden></div>
+
+<div id="dropHint" hidden>Solte o PDF aqui</div>
+
+<div id="loading" hidden role="status"><div class="spinner"></div><span id="loadingText">Carregando…</span></div>
+
+<dialog id="helpDialog" aria-labelledby="helpTitle">
+  <h2 id="helpTitle">Atalhos de teclado</h2>
+  <table>
+    <tr><td><kbd>Espaço</kbd></td><td>Ler / pausar</td></tr>
+    <tr><td><kbd>Esc</kbd></td><td>Parar</td></tr>
+    <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>Frase anterior / próxima</td></tr>
+    <tr><td><kbd>PageUp</kbd> <kbd>PageDown</kbd></td><td>Página anterior / próxima</td></tr>
+    <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>Diminuir / aumentar velocidade</td></tr>
+    <tr><td><kbd>+</kbd> <kbd>-</kbd></td><td>Aumentar / diminuir fonte (ou zoom no modo PDF)</td></tr>
+    <tr><td><kbd>M</kbd></td><td>Alternar modo Texto / PDF</td></tr>
+    <tr><td><kbd>L</kbd></td><td>Lupa liga/desliga</td></tr>
+    <tr><td><kbd>R</kbd></td><td>Régua de leitura</td></tr>
+    <tr><td><kbd>I</kbd></td><td>Inverter cores</td></tr>
+    <tr><td><kbd>T</kbd></td><td>Trocar tema</td></tr>
+    <tr><td><kbd>S</kbd></td><td>Configurações</td></tr>
+    <tr><td><kbd>O</kbd></td><td>Abrir PDF</td></tr>
+    <tr><td>Clique numa palavra</td><td>Começar a ler a partir dela</td></tr>
+    <tr><td>Rodinha + <kbd>Alt</kbd></td><td>Ajustar aumento da lupa</td></tr>
+  </table>
+  <form method="dialog"><button>Fechar</button></form>
+</dialog>
+
+<div id="status" class="sr-only" aria-live="polite"></div>
+<footer id="statusbar"><span id="statusText">Nenhum documento aberto</span><span id="voiceInfo"></span></footer>
+
+<!-- PDF.js local (sem internet). O worker é carregado como script normal
+     para funcionar ao abrir o arquivo direto do disco (file://). -->
+<script src="lib/pdf.min.js"></script>
+<script src="lib/pdf.worker.min.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
