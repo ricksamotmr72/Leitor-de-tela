@@ -23,6 +23,23 @@ O QUE ELE FAZ
     não corta frases na troca de página, faz pausa em títulos e itens de lista e não lê
     pontilhados de sumário, chamadas de nota ([12], ¹) nem endereços inteiros de sites
 
+PROVAS E ATIVIDADES
+  - Cada questão, alternativa e item de lista vira um trecho separado; "(A)" é lido como "Letra A"
+  - Tabelas são lidas linha a linha, com pausa entre as colunas
+  - Linhas de resposta (____) são anunciadas como "espaço para resposta: 4 linhas"
+  - A grade de correção do professor ("A 0 0,05 0,1 0,2") e códigos internos não são lidos
+
+IMAGENS
+  - As imagens aparecem no ponto certo da leitura. Clique numa imagem (ou selecione e tecle
+    Enter) para ouvir a descrição. Na leitura contínua, o leitor também fala a descrição.
+  - De onde vem a descrição:
+    1. Do próprio PDF: no Word, botão direito na imagem > "Editar Texto Alt", e ao salvar em PDF
+       deixe marcada a opção "Marcas de estrutura do documento para acessibilidade".
+    2. Do modo professor (Ajustes > Imagens): clique em cada imagem, escreva a descrição e use
+       "Salvar PDF com as descrições". A cópia gerada leva as descrições dentro do arquivo e
+       funciona em qualquer computador (e em outros leitores de tela, como NVDA e Acrobat).
+  - Dica: descreva o que a imagem mostra sem entregar a resposta da questão.
+
 ATALHOS
   Espaço = ler/pausar   Esc = parar        Setas esquerda/direita = frase anterior/próxima
   + / -  = fonte (ou zoom)  [ / ] = velocidade  PageUp/PageDown = página
@@ -41,7 +58,7 @@ VOZES
   https://huggingface.co/rhasspy/piper-voices/tree/main/pt/pt_BR — baixe os arquivos .onnx e
   .onnx.json para a pasta "vozes" e elas aparecem no menu.
   Créditos: Piper (OHF-Voice, MIT), voz Faber (dados CC0), onnxruntime-web (Microsoft, MIT),
-  espeak-ng (GPL v3).
+  espeak-ng (GPL v3), pdf-lib (MIT, usada para gravar as descrições de imagens).
   Para instalar mais vozes no computador:
   Configurações do Windows > Hora e idioma > Fala > Adicionar vozes.
 

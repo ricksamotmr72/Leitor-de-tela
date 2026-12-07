@@ -124,6 +124,17 @@
   </fieldset>
 
   <fieldset>
+    <legend>🖼 Imagens</legend>
+    <p id="imgInfo" class="hint">Nenhum documento aberto.</p>
+    <p class="hint">Clique numa imagem (ou selecione-a e tecle Enter) para ouvir a descrição.</p>
+    <label class="check"><input type="checkbox" id="teacher"> Modo professor: escrever as descrições das imagens</label>
+    <button id="btnSaveDesc" disabled>💾 Salvar PDF com as descrições</button>
+    <p class="hint">O professor escreve as descrições e salva uma cópia do PDF com elas. Essa cópia funciona em
+      qualquer computador (e também em outros leitores de tela). Dica: no Word, clique com o botão direito na
+      imagem › <em>Editar Texto Alt</em> antes de exportar o PDF, e o leitor já encontra a descrição.</p>
+  </fieldset>
+
+  <fieldset>
     <legend>📄 Modo PDF</legend>
     <label>Zoom <output id="zoomOut"></output>
       <input type="range" id="zoom" min="0.5" max="4" step="0.25">
@@ -213,9 +224,23 @@
     <tr><td><kbd>S</kbd></td><td>Configurações</td></tr>
     <tr><td><kbd>O</kbd></td><td>Abrir PDF</td></tr>
     <tr><td>Clique numa palavra</td><td>Começar a ler a partir dela</td></tr>
+    <tr><td>Clique numa imagem</td><td>Ouvir a descrição da imagem</td></tr>
     <tr><td>Rodinha + <kbd>Alt</kbd></td><td>Ajustar aumento da lupa</td></tr>
   </table>
   <form method="dialog"><button>Fechar</button></form>
+</dialog>
+
+<dialog id="imgDialog" class="img-dialog" aria-labelledby="imgDlgTitle">
+  <h2 id="imgDlgTitle">Descrição da imagem</h2>
+  <canvas id="imgDlgCanvas" class="img-crop"></canvas>
+  <p id="imgDlgAlt" class="hint" hidden></p>
+  <label for="imgDlgText">Descreva o que a imagem mostra, sem entregar a resposta da questão:</label>
+  <textarea id="imgDlgText" rows="5"></textarea>
+  <div class="dlg-buttons">
+    <button type="button" id="imgDlgListen">🔊 Ouvir</button>
+    <button type="button" id="imgDlgCancel">Cancelar</button>
+    <button type="button" id="imgDlgSave" class="primary">Guardar</button>
+  </div>
 </dialog>
 
 <div id="status" class="sr-only" aria-live="polite"></div>

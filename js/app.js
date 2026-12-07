@@ -21,7 +21,7 @@
     zoom: 1.5, view: 'text', skipFurniture: true,
     sync: {}, voice: 'auto', voiceVersion: 2, allVoices: false, rate: 1, pitch: 1, volume: 1, follow: true, hlSentence: true,
     lens: false, lensZoom: 2.5, lensSize: 320, lensShape: 'circle', lensMode: 'mouse',
-    ruler: false, rulerHeight: 90,
+    ruler: false, rulerHeight: 90, teacher: false,
   };
   const THEMES = ['light', 'dark', 'sepia', 'contrast', 'contrast-white'];
   const THEME_NAMES = { light: 'Claro', dark: 'Escuro', sepia: 'Sépia', contrast: 'Alto contraste amarelo', 'contrast-white': 'Alto contraste preto e branco' };
@@ -35,7 +35,7 @@
     theme: 'select', invert: 'check', pdfDark: 'check', grayscale: 'check',
     fontSize: 'num', fontFamily: 'select', lineHeight: 'num', letterSpacing: 'num', wordSpacing: 'num', maxWidth: 'num',
     zoom: 'num', pitch: 'num', volume: 'num', follow: 'check', hlSentence: 'check', allVoices: 'check', skipFurniture: 'check',
-    lensZoom: 'num', lensSize: 'num', lensShape: 'select', lensMode: 'select', rulerHeight: 'num',
+    lensZoom: 'num', lensSize: 'num', lensShape: 'select', lensMode: 'select', rulerHeight: 'num', teacher: 'check',
   };
   const FMT = {
     fontSize: (v) => v + 'px', lineHeight: (v) => v.toFixed(1), letterSpacing: (v) => v.toFixed(2),
@@ -77,6 +77,7 @@
     showLoading('Abrindo ' + file.name + '…');
     try {
       const data = new Uint8Array(await file.arrayBuffer());
+      const bytes = data.slice(); // cópia intacta: usada para salvar o PDF com descrições de imagens
       if (doc.pdf) { try { await doc.pdf.destroy(); } catch { /* ignora */ } }
       const task = pdfjsLib.getDocument({ data, isEvalSupported: false });
       task.onPassword = (cb, reason) => {
@@ -84,20 +85,25 @@
         if (pw === null) task.destroy(); else cb(pw);
       };
       const pdf = await task.promise;
-      Object.assign(doc, { pdf, name: file.name, key: 'pos:' + file.name + ':' + file.size, text: '', pages: [], words: [], sentences: [] });
+      Object.assign(doc, {
+        pdf, bytes, name: file.name, key: 'pos:' + file.name + ':' + file.size, text: '', pages: [], words: [], sentences: [], images: [],
+      });
 
-      // 1º passo: linhas de cada página (guardadas para poder refazer o texto sem reabrir o PDF)
+      // 1º passo: linhas e imagens de cada página (guardadas para poder refazer o texto sem reabrir o PDF)
       const raw = [];
+      const scanImgs = pdf.numPages <= MAX_IMAGE_PAGES;
       for (let n = 1; n <= pdf.numPages; n++) {
         $('loadingText').textContent = `Lendo texto… página ${n} de ${pdf.numPages}`;
         const page = await pdf.getPage(n);
         const vp = page.getViewport({ scale: 1 });
         const tc = await page.getTextContent();
-        raw.push({ lines: extractLines(tc.items), W: vp.width, H: vp.height, vt: vp.transform });
+        const imgs = scanImgs ? await scanImages(page) : [];
+        raw.push({ lines: extractLines(tc.items), W: vp.width, H: vp.height, vt: vp.transform, imgs });
         page.cleanup();
         if (n % 4 === 0) await new Promise((r) => setTimeout(r));
       }
       doc.raw = raw;
+      await collectImages(raw);
       rebuildText();
       buildViews();
       R.cur = -1; R.sent = -1;
@@ -114,6 +120,12 @@
       } else if (emptyPages) {
         msg += ` ${emptyPages} página(s) sem texto (imagem).`;
       }
+      if (doc.images.length) {
+        const n = doc.images.length, sem = doc.images.filter((im) => !imageDesc(im)).length;
+        msg += ` ${n} ${n > 1 ? 'imagens' : 'imagem'}` + (sem === n ? ' sem descrição.' : sem ? `, ${sem} sem descrição.` : ', todas com descrição.') +
+          ' Clique numa imagem para ouvir a descrição.';
+      }
+      updateImageUi();
       const saved = loadPosition();
       if (saved > 0) {
         R.sent = -1; setSentence(sentenceOfWord(saved)); setWord(saved, true);
@@ -181,6 +193,9 @@
       for (const l of r.lines) {
         l.skip = false;
         if (!S.skipFurniture) continue;
+        const t = l.text.trim();
+        // grade de correção do professor ("A 0 0,05 0,1 0,2") e códigos internos ("Assgeo2026nov24aut")
+        if (/^[A-E](\s+\d+(?:[,.]\d+)?){3,}$/.test(t) || /^(?=[\p{L}\d]*\d)(?=[\p{L}\d]*\p{L})[\p{L}\d]{12,}$/u.test(t)) { l.skip = true; continue; }
         const m = inMargin(l, r.H);
         if (!m || l.text.length > 120) continue;
         const n = norm(l.text);
@@ -194,38 +209,85 @@
    * 3º passo: monta o texto da página a partir das linhas, guardando onde cada item começa (segs),
    * para que a marcação no modo PDF saiba a posição de cada palavra.
    */
-  function buildPageText(lines) {
-    const keep = lines.filter((l) => !l.skip);
+  function buildPageText(r, pageImages) {
+    const lines = r.lines;
+    // linhas de resposta (só "____") viram um único aviso: "(espaço para resposta: 4 linhas)"
+    const keep = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].skip) continue;
+      if (!isAnswerLine(lines[i])) { keep.push(lines[i]); continue; }
+      const run = [];
+      let j = i;
+      for (; j < lines.length && (lines[j].skip || isAnswerLine(lines[j])); j++) if (!lines[j].skip) run.push(lines[j]);
+      i = j - 1;
+      const last = run[run.length - 1];
+      const box = { x0: Math.min(...run.map((l) => l.x0)), x1: Math.max(...run.map((l) => l.x1)), y0: last.y - last.h * 0.3, y1: run[0].y + run[0].h };
+      const str = ANSWER_TEXT + (run.length > 1 ? `: ${run.length} linhas)` : ')');
+      keep.push(pseudoLine(str, box, 'answer'));
+    }
     // largura típica de uma linha "cheia" (para reconhecer títulos e fim de parágrafo)
-    const widths = keep.filter((l) => l.text.length > 25).map((l) => l.x1 - l.x0).sort((a, b) => a - b);
+    const widths = keep.filter((l) => !l.kind && l.text.length > 25).map((l) => l.x1 - l.x0).sort((a, b) => a - b);
     const typical = widths.length >= 3 ? widths[Math.floor(widths.length * 0.75)] : 0;
+    const breaks = keep.map((l, i) => (i ? lineBreak(keep[i - 1], l, typical) : ''));
+    // imagens entram na ordem de leitura antes da primeira linha abaixo do topo da imagem,
+    // sem partir um parágrafo ao meio
+    const seq = keep.map((l, i) => ({ line: l, br: breaks[i] }));
+    const imgs = pageImages.slice().sort((a, b) => b.y1 - a.y1);
+    for (const im of imgs) {
+      let at = seq.findIndex((q) => !q.img && q.line.y + q.line.h * 0.7 < im.y1 - 1);
+      if (at < 0) at = seq.length;
+      while (at > 0 && at < seq.length && seq[at].br === '\n') at++;
+      seq.splice(at, 0, { line: pseudoLine(IMG_MARK + im.id, im, 'img'), br: '\n\n', img: true });
+      if (at + 1 < seq.length) seq[at + 1].br = '\n\n';
+    }
     let t = '';
     const segs = [];
-    let prev = null;
-    for (const line of keep) {
-      if (prev) t += lineBreak(prev, line, typical);
-      let px2 = null;
-      for (const part of line.parts) {
-        if (px2 !== null && !/\s$/.test(t) && !/^\s/.test(part.str) && part.x - px2 > part.h * 0.15) t += ' ';
+    seq.forEach((q, k) => {
+      if (k) t += q.br || '\n\n';
+      let prev = null, cell = false;
+      for (const part of q.line.parts) {
+        if (isWideBlank(part)) { cell = !!prev; continue; }             // Word preenche colunas com um "espaço" largo
+        if (prev && (cell || isCellGap(prev, part))) t = t.trimEnd() + ' ' + CELL_SEP + ' '; // colunas de tabela
+        else if (prev && !/\s$/.test(t) && !/^\s/.test(part.str) && part.x - (prev.x + prev.w) > part.h * 0.15) t += ' ';
+        cell = false;
         const s = t.length;
         t += part.str;
         segs.push({ s, e: t.length, tr: part.tr, w: part.w, h: part.h });
-        px2 = part.x + part.w;
+        prev = part;
       }
-      prev = line;
-    }
+    });
     return { text: t, segs, skipped: lines.length - keep.length };
+  }
+
+  const ANSWER_TEXT = '(espaço para resposta';
+  const CELL_SEP = '│';
+  const IMG_MARK = ''; // caractere invisível de uso privado: "palavra" que representa uma imagem
+  const isAnswerLine = (l) => /_{6,}/.test(l.text) && /^[\s_.…\-–]+$/.test(l.text);
+  const isCellGap = (a, b) => b.x - (a.x + a.w) > Math.max(a.h, b.h, 6) * 2.2;
+  const isWideBlank = (p) => !p.str.trim() && p.w > Math.max(p.h, 6); // espaço normal ≈ 0,25 em
+  const hasCells = (l) => !l.kind && l.parts.some((p, i) => (isWideBlank(p) && i && i < l.parts.length - 1) || (i && isCellGap(l.parts[i - 1], p)));
+
+  /** Linha "falsa" (aviso de resposta ou imagem) cujo retângulo no modo PDF cobre a área indicada (box em pontos do PDF). */
+  function pseudoLine(str, box, kind) {
+    const h = Math.max(4, box.y1 - box.y0), a = h / 1.2;
+    // segRect() desenha de (base - 0,92·a) até (base + 0,28·a): base escolhida para cobrir y0..y1
+    const tr = [a, 0, 0, a, box.x0, box.y1 - 0.92 * a];
+    return { kind, y: box.y1, h, x0: box.x0, x1: box.x1, text: str, parts: [{ str, tr, x: box.x0, w: box.x1 - box.x0, h: a }] };
   }
 
   /** Quebra entre duas linhas: '\n' (mesma frase/parágrafo) ou '\n\n' (novo parágrafo, título, item de lista). */
   function lineBreak(a, b, typical) {
+    if (a.kind || b.kind) return '\n\n';
     const dy = a.y - b.y; // > 0 = desceu
     const h = Math.max(a.h, b.h);
     if (dy > h * 1.9 || dy < -a.h * 0.5 || (b.x0 < a.x0 - 2 * h && dy > 1.5 * h)) return '\n\n';
+    if (hasCells(a) || hasCells(b)) return '\n\n';                            // linhas de tabela
     const at = a.text.trim(), bt = b.text.trim();
-    if (/^([•▪●■◦▶►*–—-]|\d{1,2}[.)])\s/.test(bt)) return '\n\n';           // item de lista
+    if (/^([•▪●■◦▶►]|[*–—-]\s|\d{1,2}[.)]\s|\(?[A-Ea-e]\)\s)/.test(bt)) return '\n\n'; // item de lista, alternativa (A)
+    if (/^Quest[aã]o\s+\d+/i.test(bt)) return '\n\n';                          // "Questão 3:"
     if (typical && a.x1 - a.x0 < typical * 0.7 &&                            // linha curta: título ou fim de parágrafo
-        /^[\p{Lu}\d"“(]/u.test(bt) && !/[,;:\-–]$/.test(at)) return '\n\n';
+        /^[\p{Lu}\d"“(]/u.test(bt) && !/[,;:\-–]$/.test(at) &&
+        !/\s(d[oae]s?|em|n[oa]s?|e|ou|a|o|as|os|à|ao|aos|que|com|para|por|pel[oa]s?|um|uma|se|entre|sobre)$/i.test(at)) return '\n\n';
     return '\n';
   }
 
@@ -234,7 +296,7 @@
     markFurniture(doc.raw);
     let text = '';
     doc.pages = doc.raw.map((r, idx) => {
-      const built = buildPageText(r.lines);
+      const built = buildPageText(r, doc.images.filter((im) => im.p === idx));
       const p = {
         idx, num: idx + 1, base: text.length, len: built.text.length, segs: built.segs, skipped: built.skipped,
         W: r.W, H: r.H, vt: r.vt, firstWord: 0, lastWord: 0,
@@ -245,7 +307,88 @@
     doc.text = text;
     indexWords();
     indexSentences();
+    for (const im of doc.images) im.word = -1;
+    doc.words.forEach((w, i) => { const im = imageOfWord(i); if (im) im.word = i; });
   }
+
+  // ---------- Imagens: posição na página, texto alternativo e descrições
+  const MAX_IMAGE_PAGES = 150; // acima disso não procura imagens (deixaria a abertura lenta)
+
+  /** Imagens desenhadas na página: retângulo em pontos do PDF e o MCID (liga a imagem à estrutura do PDF). */
+  async function scanImages(page) {
+    let ops;
+    try { ops = await page.getOperatorList(); } catch { return []; }
+    const O = pdfjsLib.OPS, U = pdfjsLib.Util, ID = [1, 0, 0, 1, 0, 0];
+    const out = [], stack = [], mc = [];
+    let ctm = ID;
+    for (let i = 0; i < ops.fnArray.length; i++) {
+      const fn = ops.fnArray[i], a = ops.argsArray[i];
+      if (fn === O.save) stack.push(ctm);
+      else if (fn === O.restore) ctm = stack.pop() || ID;
+      else if (fn === O.transform) ctm = U.transform(ctm, a);
+      else if (fn === O.paintFormXObjectBegin) { stack.push(ctm); if (a && a[0]) ctm = U.transform(ctm, a[0]); }
+      else if (fn === O.paintFormXObjectEnd) ctm = stack.pop() || ID;
+      else if (fn === O.beginMarkedContentProps) mc.push(typeof a[1] === 'number' ? a[1] : null);
+      else if (fn === O.beginMarkedContent) mc.push(null);
+      else if (fn === O.endMarkedContent) mc.pop();
+      else if (fn === O.paintImageXObject || fn === O.paintInlineImageXObject || fn === O.paintImageMaskXObject) {
+        const xs = [ctm[4], ctm[0] + ctm[4], ctm[2] + ctm[4], ctm[0] + ctm[2] + ctm[4]];
+        const ys = [ctm[5], ctm[1] + ctm[5], ctm[3] + ctm[5], ctm[1] + ctm[3] + ctm[5]];
+        let mcid = null;
+        for (let k = mc.length - 1; k >= 0; k--) if (mc[k] !== null) { mcid = mc[k]; break; }
+        out.push({ x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), mcid });
+      }
+    }
+    // texto alternativo gravado no PDF (estrutura de acessibilidade: Word "Texto Alt", Acrobat etc.)
+    if (out.some((im) => im.mcid !== null)) {
+      const tree = await page.getStructTree().catch(() => null);
+      const altBy = new Map();
+      const walk = (nd, alt) => {
+        if (!nd) return;
+        const a = (nd.alt && nd.alt.trim()) || alt;
+        if (nd.type === 'content' && nd.id) { const m = /_mc(\d+)$/.exec(nd.id); if (m && a) altBy.set(+m[1], a); }
+        for (const c of nd.children || []) walk(c, a);
+      };
+      walk(tree, '');
+      for (const im of out) if (im.mcid !== null && altBy.has(im.mcid)) im.alt = altBy.get(im.mcid);
+    }
+    return out;
+  }
+
+  /** Junta as imagens do documento, descartando fundo de página, logotipos repetidos e enfeites pequenos. */
+  async function collectImages(raw) {
+    const key = (im) => [im.x0, im.y0, im.x1 - im.x0, im.y1 - im.y0].map(Math.round).join(',');
+    const pagesWith = new Map();
+    raw.forEach((r) => new Set(r.imgs.map(key)).forEach((k) => pagesWith.set(k, (pagesWith.get(k) || 0) + 1)));
+    const repeated = (k) => raw.length >= 2 && pagesWith.get(k) >= Math.max(2, Math.ceil(raw.length * 0.3));
+    let saved = {};
+    try {
+      const meta = await doc.pdf.getMetadata();
+      const c = meta && meta.info && meta.info.Custom && meta.info.Custom[DESC_KEY];
+      if (c) saved = JSON.parse(c) || {};
+    } catch { /* sem descrições gravadas */ }
+    let drafts = {};
+    try { drafts = JSON.parse(store.get('desc:' + doc.key) || '{}') || {}; } catch { /* ignora */ }
+    doc.images = [];
+    raw.forEach((r, p) => {
+      for (const im of r.imgs) {
+        const w = im.x1 - im.x0, h = im.y1 - im.y0;
+        if (w < 24 || h < 24 || w * h > r.W * r.H * 0.8 || repeated(key(im))) continue;
+        const k = (p + 1) + ':' + key(im);
+        if (doc.images.some((o) => o.key === k)) continue; // mesma imagem desenhada duas vezes
+        doc.images.push({ ...im, id: doc.images.length, p, key: k, alt: im.alt || '', desc: drafts[k] ?? saved[k] ?? '', word: -1 });
+      }
+    });
+  }
+
+  const DESC_KEY = 'LeitorDescricoes'; // chave no dicionário de informações do PDF
+  const imageDesc = (im) => (im.desc || im.alt || '').trim();
+  function imageOfWord(i) {
+    if (i < 0 || !doc.words[i]) return null;
+    const t = wordText(i);
+    return t.charCodeAt(0) === 0xE000 ? doc.images[+t.slice(1)] || null : null;
+  }
+  const imageSpeech = (im) => (imageDesc(im) ? 'Imagem: ' + imageDesc(im).replace(/\s+/g, ' ') : 'Imagem sem descrição.');
 
   function indexWords() {
     const words = [];
@@ -331,6 +474,18 @@
       const num = document.createElement('span'); num.className = 'page-num'; num.textContent = 'Página ' + p.num;
       const cv = document.createElement('canvas'); cv.width = 0; cv.height = 0;
       pe.append(cv, num);
+      for (const im of doc.images) {
+        if (im.p !== p.idx || im.word < 0) continue;
+        const r = pdfjsLib.Util.normalizeRect([
+          ...pdfjsLib.Util.applyTransform([im.x0, im.y0], p.vt), ...pdfjsLib.Util.applyTransform([im.x1, im.y1], p.vt)]);
+        const hit = document.createElement('button');
+        hit.type = 'button'; hit.className = 'img-hit'; hit.dataset.img = im.id;
+        hit.style.left = r[0] / p.W * 100 + '%'; hit.style.top = r[1] / p.H * 100 + '%';
+        hit.style.width = (r[2] - r[0]) / p.W * 100 + '%'; hit.style.height = (r[3] - r[1]) / p.H * 100 + '%';
+        hit.innerHTML = '<span class="img-badge" aria-hidden="true"></span>';
+        fillHit(hit, im);
+        pe.appendChild(hit);
+      }
       p.pdfEl = pe; p.canvas = cv; p.rendered = false; p.rendering = false; p.token = 0; p.task = null;
       pf.appendChild(pe);
     }
@@ -374,17 +529,29 @@
     for (let i = p.firstWord; i < p.lastWord; i++) {
       if (i > p.firstWord) {
         const gap = doc.text.slice(W[i - 1].e, W[i].s);
-        if (gap.includes('\n\n')) { para = document.createElement('p'); el.appendChild(para); }
-        else if (!hyphenJoin(i - 1)) para.appendChild(document.createTextNode(' '));
+        if (gap.includes('\n\n')) {
+          if (!para.firstChild) para.remove();
+          para = document.createElement('p'); el.appendChild(para);
+        } else if (!hyphenJoin(i - 1)) para.appendChild(document.createTextNode(' '));
+      }
+      const wt = doc.text.slice(W[i].s, W[i].e);
+      const im = imageOfWord(i);
+      if (im) { // imagem: bloco clicável com o recorte da página
+        const fig = makeFigure(im, i);
+        para.replaceWith(fig); para = fig;
+        p.wordEls[i - p.firstWord] = fig;
+        continue;
       }
       const sp = document.createElement('span');
       sp.className = 'w'; sp.dataset.i = i;
+      if (wt === CELL_SEP) sp.classList.add('cell-sep');
+      if (!para.firstChild && wt === ANSWER_TEXT.split(' ')[0]) para.className = 'answer-space';
       // "membra-" + "na" aparece como "membrana" (o hífen de fim de linha some)
-      const wt = doc.text.slice(W[i].s, W[i].e);
       sp.textContent = i + 1 < p.lastWord && hyphenJoin(i) ? wt.slice(0, -1) : wt;
       para.appendChild(sp);
       p.wordEls[i - p.firstWord] = sp;
     }
+    if (!para.firstChild) para.remove();
     // reaplica destaques que caem nesta página
     if (S.view === 'text') {
       if (R.sent >= 0 && S.hlSentence) {
@@ -397,6 +564,184 @@
         const c = p.wordEls[R.cur - p.firstWord]; c.classList.add('cur'); R.curEls.push(c);
       }
     }
+  }
+
+  /** Bloco de imagem do modo texto: recorte da página + legenda com a descrição. */
+  function makeFigure(im, i) {
+    const fig = document.createElement('figure');
+    fig.className = 'w img-block'; fig.dataset.i = i; fig.dataset.img = im.id;
+    fig.tabIndex = 0; fig.setAttribute('role', 'button');
+    const cv = document.createElement('canvas');
+    cv.className = 'img-crop';
+    cv.style.width = Math.round((im.x1 - im.x0) * 1.4) + 'px';
+    const cap = document.createElement('figcaption');
+    fig.append(cv, cap);
+    fillFigure(fig, im);
+    drawCrop(im, cv);
+    return fig;
+  }
+
+  function fillFigure(fig, im) {
+    const d = imageDesc(im);
+    const cap = fig.querySelector('figcaption');
+    cap.textContent = '';
+    const b = document.createElement('strong');
+    b.textContent = S.teacher ? '✏️ Imagem — clique para ' + (d ? 'editar a descrição' : 'escrever a descrição') : '🔊 Imagem';
+    cap.appendChild(b);
+    const t = document.createElement('span');
+    t.className = d ? 'img-desc' : 'img-desc none';
+    t.textContent = d || 'Esta imagem ainda não tem descrição.';
+    cap.appendChild(t);
+    fig.setAttribute('aria-label', (d ? 'Imagem: ' + d : 'Imagem sem descrição') + (S.teacher ? '. Clique para editar a descrição.' : '. Clique para ouvir.'));
+  }
+
+  /** Recorta a imagem de uma renderização da página (feita uma vez por página e descartada depois). */
+  const cropJobs = new Map();
+  function drawCrop(im, cv) {
+    const SC = 2;
+    let job = cropJobs.get(im.p);
+    if (!job) {
+      const pdf = doc.pdf;
+      job = (async () => {
+        const page = await pdf.getPage(im.p + 1);
+        const vp = page.getViewport({ scale: SC });
+        const c = document.createElement('canvas');
+        c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
+        await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+        setTimeout(() => cropJobs.delete(im.p), 3000);
+        return { c, vp };
+      })();
+      cropJobs.set(im.p, job);
+    }
+    job.then(({ c, vp }) => {
+      const r = vp.convertToViewportRectangle([im.x0, im.y0, im.x1, im.y1]);
+      const x = Math.min(r[0], r[2]), y = Math.min(r[1], r[3]);
+      const w = Math.max(1, Math.abs(r[2] - r[0])), h = Math.max(1, Math.abs(r[3] - r[1]));
+      cv.width = Math.round(w); cv.height = Math.round(h);
+      cv.getContext('2d').drawImage(c, x, y, w, h, 0, 0, cv.width, cv.height);
+    }).catch((e) => console.warn('Falha ao recortar imagem', e));
+  }
+
+  function fillHit(hit, im) {
+    const d = imageDesc(im);
+    hit.querySelector('.img-badge').textContent = S.teacher ? '✏️' : d ? '🔊' : '🖼';
+    hit.title = S.teacher ? 'Escrever/editar a descrição da imagem' : d ? 'Ouvir a descrição: ' + d : 'Imagem sem descrição';
+    hit.setAttribute('aria-label', (d ? 'Imagem: ' + d : 'Imagem sem descrição') + (S.teacher ? '. Editar descrição.' : '. Ouvir.'));
+  }
+
+  /** Atualiza legendas, botões e o painel depois de mudar descrições ou o modo professor. */
+  function updateImageUi() {
+    for (const fig of textView.querySelectorAll('.img-block')) fillFigure(fig, doc.images[+fig.dataset.img]);
+    for (const hit of pdfView.querySelectorAll('.img-hit')) fillHit(hit, doc.images[+hit.dataset.img]);
+    const n = (doc.images || []).length;
+    const com = n ? doc.images.filter(imageDesc).length : 0;
+    $('imgInfo').textContent = !doc.pdf ? 'Nenhum documento aberto.'
+      : !n ? 'Este documento não tem imagens.'
+        : `${n} ${n > 1 ? 'imagens' : 'imagem'}, ${com} com descrição.`;
+    $('btnSaveDesc').disabled = !doc.images || !doc.images.some((im) => im.desc);
+  }
+
+  /** Clique numa imagem: lê a descrição (ou, no modo professor, abre o editor). */
+  function openImage(id) {
+    const im = doc.images[id];
+    if (!im || im.word < 0) return;
+    if (S.teacher) { editImage(im); return; }
+    if (R.playing) speakFromWord(im.word);  // lendo: continua a leitura a partir da imagem
+    else speakFromWord(im.word, true);      // parado: lê só a descrição
+    if (!imageDesc(im)) say('Esta imagem não tem descrição. Peça ao professor para incluir uma.');
+  }
+
+  // ---------- Modo professor: escrever descrições e gravá-las no próprio PDF
+  let editing = null;
+  function editImage(im) {
+    pause(true);
+    editing = im;
+    const dlg = $('imgDialog');
+    $('imgDlgText').value = imageDesc(im);
+    $('imgDlgAlt').hidden = !im.alt;
+    $('imgDlgAlt').textContent = im.alt ? 'Texto alternativo que já veio no PDF: "' + im.alt + '"' : '';
+    drawCrop(im, $('imgDlgCanvas'));
+    dlg.showModal();
+    $('imgDlgText').focus();
+  }
+
+  function saveDescription() {
+    const im = editing;
+    if (!im) return;
+    im.desc = $('imgDlgText').value.trim();
+    const drafts = {};
+    for (const o of doc.images) if (o.desc) drafts[o.key] = o.desc;
+    store.set('desc:' + doc.key, JSON.stringify(drafts));
+    $('imgDialog').close();
+    editing = null;
+    updateImageUi();
+    say('Descrição guardada neste computador. Para valer em outros computadores, use "Salvar PDF com as descrições" nos Ajustes.');
+  }
+
+  function loadScript(src) {
+    return new Promise((ok, fail) => {
+      const s = document.createElement('script');
+      s.src = src; s.onload = ok; s.onerror = () => fail(new Error('Não foi possível carregar ' + src));
+      document.head.appendChild(s);
+    });
+  }
+
+  /** Gera uma cópia do PDF com as descrições: como texto alternativo (lido por qualquer leitor de tela) e numa chave própria. */
+  async function buildPdfWithDescriptions() {
+    if (!window.PDFLib) await loadScript('lib/pdf-lib.min.js');
+    const { PDFDocument, PDFName, PDFHexString, PDFDict, PDFArray, PDFNumber } = window.PDFLib;
+    const pdf = await PDFDocument.load(doc.bytes, { updateMetadata: false, ignoreEncryption: true });
+    const map = {};
+    for (const im of doc.images) if (imageDesc(im)) map[im.key] = imageDesc(im);
+    pdf.getInfoDict().set(PDFName.of(DESC_KEY), PDFHexString.fromText(JSON.stringify(map)));
+
+    // texto alternativo na estrutura do PDF (ParentTree: página + MCID → elemento da estrutura)
+    let alts = 0;
+    try {
+      const root = pdf.catalog.lookupMaybe(PDFName.of('StructTreeRoot'), PDFDict);
+      const tree = root && root.lookupMaybe(PDFName.of('ParentTree'), PDFDict);
+      const numGet = (node, key) => {
+        const nums = node.lookupMaybe(PDFName.of('Nums'), PDFArray);
+        if (nums) for (let i = 0; i + 1 < nums.size(); i += 2) if (nums.lookup(i, PDFNumber).asNumber() === key) return nums.lookup(i + 1);
+        const kids = node.lookupMaybe(PDFName.of('Kids'), PDFArray);
+        if (kids) {
+          for (let i = 0; i < kids.size(); i++) {
+            const kid = kids.lookup(i, PDFDict), lim = kid.lookupMaybe(PDFName.of('Limits'), PDFArray);
+            if (lim && (key < lim.lookup(0, PDFNumber).asNumber() || key > lim.lookup(1, PDFNumber).asNumber())) continue;
+            const v = numGet(kid, key);
+            if (v) return v;
+          }
+        }
+        return null;
+      };
+      const pages = pdf.getPages();
+      for (const im of doc.images) {
+        const d = imageDesc(im);
+        if (!tree || !d || im.mcid === null) continue;
+        const sp = pages[im.p].node.lookupMaybe(PDFName.of('StructParents'), PDFNumber);
+        const arr = sp && numGet(tree, sp.asNumber());
+        const el = arr instanceof PDFArray && im.mcid < arr.size() ? arr.lookup(im.mcid) : null;
+        if (el instanceof PDFDict) { el.set(PDFName.of('Alt'), PDFHexString.fromText(d)); alts++; }
+      }
+    } catch (e) { console.warn('Não foi possível gravar o texto alternativo na estrutura do PDF', e); }
+    return { bytes: await pdf.save(), alts, total: Object.keys(map).length };
+  }
+
+  async function savePdfWithDescriptions() {
+    if (!doc.pdf) return;
+    showLoading('Gerando o PDF com as descrições…');
+    try {
+      const { bytes, total } = await buildPdfWithDescriptions();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+      a.download = doc.name.replace(/\.pdf$/i, '') + ' (com descrições).pdf';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      say(`PDF salvo com ${total} descrição(ões) de imagem: "${a.download}" (pasta Downloads). Entregue este arquivo aos estudantes.`);
+    } catch (e) {
+      console.error(e);
+      say('Não foi possível gerar o PDF: ' + (e && e.message ? e.message : e));
+    } finally { hideLoading(); }
   }
 
   function wordEl(i) {
@@ -993,8 +1338,10 @@
   // ================================================================== NARRAÇÃO (documento → voz)
   /** Forma falada de uma palavra do PDF: tira sujeiras que a voz leria mal. '' = não falar. */
   function speakForm(w) {
-    if (/^[•▪●■□◦▶►*·–—\-_|~=+<>/\\#]+$/.test(w)) return '';               // marcadores e símbolos soltos
+    if (w.charCodeAt(0) === 0xE000) { const im = doc.images[+w.slice(1)]; return im ? imageSpeech(im) : ''; }
+    if (/^[•▪●■□◦▶►*·–—\-_|│~=+<>/\\#]+$/.test(w)) return '';              // marcadores e símbolos soltos
     let s = w
+      .replace(/^[•▪●■□◦▶►]+/, '')                                            // marcador colado ("●O tempo")
       .replace(/\.{4,}|(?:\.\s?){4,}/g, ' ')                                  // pontilhado de sumário
       .replace(/[¹²³⁴⁵⁶⁷⁸⁹⁰]+/g, '')                                         // chamada de nota sobrescrita
       .replace(/\[\d+(?:\s?[,–-]\s?\d+)*\]/g, '')                             // citação [12] [3-5]
@@ -1017,11 +1364,23 @@
     // título todo em CAIXA ALTA: fala em minúsculas (exceto siglas sem vogal, como CNPJ)
     let allCaps = w1 > w0;
     for (let i = w0; i <= w1 && allCaps; i++) if (/\p{Ll}/u.test(wordText(i))) allCaps = false;
+    const sw0 = doc.sentences[si] ? doc.sentences[si].w0 : -1;
     for (let i = w0; i <= w1; i++) {
       let w = wordText(i);
+      if (w === CELL_SEP) {                    // coluna de tabela: pausa curta
+        if (text && !/[.,;:!?…]\s*$/.test(text)) text = text.trimEnd() + ', ';
+        continue;
+      }
       const join = i < w1 && hyphenJoin(i);
       if (join) w = w.slice(0, -1);
-      let f = speakForm(w);
+      let f;
+      const alt = i === sw0 && /^\(?([A-Ea-e])\)$/.exec(w);
+      if (alt) f = 'Letra ' + alt[1].toUpperCase() + ',';               // alternativa "(A)" / item "A)"
+      else {
+        // "3° TRI", "7º ANO": ordinal, não "graus"
+        if (/^\d{1,2}°$/.test(w) && i < w1 && /^\p{L}{2,}/u.test(wordText(i + 1))) w = w.replace('°', 'º');
+        f = speakForm(w);
+      }
       if (!f) continue;
       if (allCaps && /[AEIOUÁÉÍÓÚÂÊÔÃÕ]/.test(f)) f = f.toLowerCase();
       if (/^[.,;:!?…]+$/.test(f) && text) {   // pontuação que sobrou sozinha (ex.: "[12].") gruda na palavra anterior
@@ -1037,10 +1396,11 @@
   }
 
   /** Fornece os trechos a partir da palavra inicial: uma frase por trecho. */
-  function chunkProvider(si, fromWord) {
+  function chunkProvider(si, fromWord, lastSentence) {
     let s = si, w = fromWord;
+    const end = Math.min(doc.sentences.length - 1, lastSentence ?? Infinity);
     return () => {
-      while (s < doc.sentences.length) {
+      while (s <= end) {
         const sen = doc.sentences[s];
         const w0 = Math.max(w === undefined ? sen.w0 : w, sen.w0);
         // as vozes do Google param em falas longas: só para elas, trechos de até 25 palavras
@@ -1058,17 +1418,18 @@
     };
   }
 
-  function speakFromWord(i) {
+  /** Lê a partir da palavra i. onlyThis = lê só a frase/item (ex.: descrição de uma imagem) e para. */
+  function speakFromWord(i, onlyThis) {
     if (!Voz.available) { say('Este navegador não tem síntese de voz. Use o Microsoft Edge ou o Google Chrome.'); return; }
     if (!doc.words.length) return;
     i = clamp(i, 0, doc.words.length - 1);
     R.playing = true; updatePlayBtn();
     const si = sentenceOfWord(i);
     setSentence(si); setWord(i);
-    Voz.play(chunkProvider(si, i), {
+    Voz.play(chunkProvider(si, i, onlyThis ? si : undefined), {
       onChunkStart: (c) => { if (R.playing) setSentence(c.si); },
       onWord: (wi) => { if (R.playing && wi !== R.cur) setWord(wi); },
-      onDone: () => finished(),
+      onDone: () => { if (onlyThis) { R.playing = false; updatePlayBtn(); savePosition(); } else finished(); },
       onStatus: (m) => say(m),
       onVoiceFailed: (failedVoice) => {
         const eff = Voz.effective();
@@ -1298,10 +1659,12 @@
       const c = pe.cloneNode(true);
       c.style.width = pr.width + 'px'; c.style.height = pr.height + 'px';
       c.style.maxWidth = 'none'; c.style.minHeight = '0';
-      if (pe.classList.contains('pdf-page')) {
-        const oc = pe.querySelector('canvas'), cc = c.querySelector('canvas');
-        if (oc && cc && oc.width) { cc.width = oc.width; cc.height = oc.height; cc.getContext('2d').drawImage(oc, 0, 0); }
-      }
+      // canvas clonado vem em branco: copia o desenho (página do PDF ou recortes de imagens)
+      const ocs = pe.querySelectorAll('canvas'), ccs = c.querySelectorAll('canvas');
+      ocs.forEach((oc, k) => {
+        const cc = ccs[k];
+        if (cc && oc.width) { cc.width = oc.width; cc.height = oc.height; cc.getContext('2d').drawImage(oc, 0, 0); }
+      });
       lensInner.appendChild(c);
       L.page = pe; L.dirty = false;
     }
@@ -1357,6 +1720,10 @@
     if (changed === 'zoom') relayoutPdf();
     if (changed === 'hlSentence') refreshHighlights();
     if (changed === 'allVoices') refreshVoiceUi();
+    if (changed === 'teacher') {
+      updateImageUi();
+      say(S.teacher ? 'Modo professor ligado: clique numa imagem para escrever a descrição.' : 'Modo professor desligado.');
+    }
     if (changed === 'skipFurniture' && doc.raw) {
       // refaz o texto sem reabrir o PDF e volta para a mesma página
       const cp = currentPageIndex();
@@ -1514,9 +1881,19 @@
       Voz.test('Olá! Esta é a voz que vai ler os seus documentos.');
     };
     $('pageInput').addEventListener('change', (e) => goToPage(parseInt(e.target.value, 10) || 1));
+    $('btnSaveDesc').onclick = savePdfWithDescriptions;
+    $('imgDlgSave').onclick = saveDescription;
+    $('imgDlgCancel').onclick = () => { $('imgDialog').close(); editing = null; };
+    $('imgDlgListen').onclick = () => {
+      const t = $('imgDlgText').value.trim();
+      if (t) Voz.test('Imagem: ' + t);
+    };
+    $('imgDialog').addEventListener('close', () => { editing = null; Voz.cancel(); });
 
     // clique numa palavra = ler a partir dela
     textView.addEventListener('click', (e) => {
+      const fig = e.target.closest('.img-block');
+      if (fig) { openImage(+fig.dataset.img); return; }
       const w = e.target.closest('.w');
       if (!w) return;
       const sel = window.getSelection();
@@ -1524,6 +1901,8 @@
       jumpToWord(+w.dataset.i);
     });
     pdfView.addEventListener('click', (e) => {
+      const hit = e.target.closest('.img-hit');
+      if (hit) { openImage(+hit.dataset.img); return; }
       const pe = e.target.closest('.pdf-page');
       if (!pe) return;
       const p = doc.pages[+pe.dataset.p];
@@ -1586,8 +1965,10 @@
 
     // teclado
     document.addEventListener('keydown', (e) => {
-      if ($('helpDialog').open) return;
+      if ($('helpDialog').open || $('imgDialog').open) return;
       const t = e.target;
+      const fig = t.closest && t.closest('.img-block');
+      if (fig && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openImage(+fig.dataset.img); return; }
       const inField = t.closest && t.closest('input, select, textarea');
       if (inField && e.key !== 'Escape') return;
       if (t.closest && t.closest('button') && (e.key === ' ' || e.key === 'Enter')) return;
@@ -1633,7 +2014,7 @@
   applyView();
   updatePlayBtn();
   // gancho de depuração: só existe ao abrir com index.html?debug
-  if (/[?&]debug\b/.test(location.search)) window.__leitor = { doc, R, S, Voz, buildChunk, chunkProvider, speakForm, wordText };
+  if (/[?&]debug\b/.test(location.search)) window.__leitor = { doc, R, S, Voz, openFile, openImage, buildPdfWithDescriptions, buildChunk, chunkProvider, speakForm, wordText };
 
   if (Voz.available) {
     loadVoices();
