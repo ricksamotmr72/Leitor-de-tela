@@ -7,7 +7,7 @@
 window.PiperTTS = (() => {
   const BASE = new URL('./', document.baseURI).href; // pasta do leitor
   const sessions = new Map(); // arquivo da voz → Promise<{ session, config }>
-  let worker = null, seq = 0, chain = Promise.resolve();
+  let worker = null, seq = 0;
   const pending = new Map();
 
   const supported = () => /^https?:$/.test(location.protocol) && typeof WebAssembly === 'object' && typeof Worker === 'function';
@@ -66,27 +66,79 @@ window.PiperTTS = (() => {
     return p;
   }
 
-  /** Gera o áudio de um texto. rate > 1 fala mais rápido (sem distorcer a voz). */
-  function synth(file, text, rate) {
-    // uma geração por vez: a fila mantém a ordem das frases
-    const job = chain.then(async () => {
-      const { session, config } = await init(file);
-      const { ids } = await call({ type: 'phonemize', text });
-      const inf = config.inference || {};
-      const feeds = {
-        input: new ort.Tensor('int64', BigInt64Array.from(ids, (x) => BigInt(x)), [1, ids.length]),
-        input_lengths: new ort.Tensor('int64', BigInt64Array.from([BigInt(ids.length)]), [1]),
-        scales: new ort.Tensor('float32', Float32Array.from([
-          inf.noise_scale ?? 0.667, (inf.length_scale ?? 1) / Math.max(0.3, rate || 1), inf.noise_w ?? 0.8,
-        ]), [3]),
-      };
-      if (session.inputNames.includes('sid')) feeds.sid = new ort.Tensor('int64', BigInt64Array.from([0n]), [1]);
-      const res = await session.run(feeds);
-      return { pcm: new Float32Array(res[session.outputNames[0]].data), sampleRate: config.audio.sample_rate };
-    });
-    chain = job.catch(() => {});
-    return job;
+  // ---------- fila de geração
+  // Uma geração por vez (o motor usa um só núcleo). Pedidos da leitura ("play") passam na frente
+  // das preparações antecipadas ("pre"); pedidos que perderam a validade (alive() = false) são
+  // descartados sem gastar processamento. Os fonemas do próximo pedido são feitos no outro Worker
+  // enquanto o áudio do atual é gerado.
+  const queue = [];
+  let busy = false;
+  const cancelled = () => Object.assign(new Error('cancelado'), { name: 'AbortError' });
+  const live = (j) => !j.alive || j.alive();
+  const phonemes = (j) => j.ph || (j.ph = init(j.file).then(() => call({ type: 'phonemize', text: j.text })).then((r) => r.ids));
+
+  function take() {
+    for (const kind of ['play', 'pre']) {
+      for (let i = 0; i < queue.length; i++) {
+        const j = queue[i];
+        if (!live(j)) { queue.splice(i--, 1); j.rej(cancelled()); continue; }
+        if (j.kind === kind) { queue.splice(i, 1); return j; }
+      }
+    }
+    return null;
   }
 
-  return { supported, available, init, synth };
+  async function pump() {
+    if (busy) return;
+    busy = true;
+    try {
+      for (let j = take(); j; j = take()) {
+        try {
+          const { session, config } = await init(j.file);
+          const ids = await phonemes(j);
+          if (!live(j)) throw cancelled();
+          // adianta os fonemas do próximo pedido (roda no outro Worker, ao mesmo tempo)
+          const nx = queue.find((q) => q.kind === 'play' && live(q)) || queue.find(live);
+          if (nx) phonemes(nx).catch(() => { /* tratado quando chegar a vez dele */ });
+          const inf = config.inference || {};
+          const feeds = {
+            input: new ort.Tensor('int64', BigInt64Array.from(ids, (x) => BigInt(x)), [1, ids.length]),
+            input_lengths: new ort.Tensor('int64', BigInt64Array.from([BigInt(ids.length)]), [1]),
+            scales: new ort.Tensor('float32', Float32Array.from([
+              inf.noise_scale ?? 0.667, (inf.length_scale ?? 1) / Math.max(0.3, j.rate || 1), inf.noise_w ?? 0.8,
+            ]), [3]),
+          };
+          if (session.inputNames.includes('sid')) feeds.sid = new ort.Tensor('int64', BigInt64Array.from([0n]), [1]);
+          const res = await session.run(feeds);
+          j.res({ pcm: new Float32Array(res[session.outputNames[0]].data), sampleRate: config.audio.sample_rate });
+        } catch (e) { j.rej(e); }
+      }
+    } finally { busy = false; }
+  }
+
+  /**
+   * Gera o áudio de um texto. rate > 1 fala mais rápido (sem distorcer a voz).
+   * opt.kind = 'play' (leitura em andamento) ou 'pre' (preparação antecipada);
+   * opt.alive() = false descarta o pedido enquanto ele ainda espera na fila.
+   * A Promise devolvida tem .job, usado por promote().
+   */
+  function synth(file, text, rate, opt = {}) {
+    const job = { file, text, rate, kind: opt.kind || 'play', alive: opt.alive || null };
+    const p = new Promise((res, rej) => { job.res = res; job.rej = rej; });
+    p.job = job;
+    queue.push(job);
+    pump();
+    return p;
+  }
+
+  /** Um pedido antecipado passa a ser da leitura (se ainda espera na fila, vai para o fim da fila "play"). */
+  function promote(job, alive) {
+    job.kind = 'play'; job.alive = alive || null; // vale também se já estiver sendo gerado
+    const i = queue.indexOf(job);
+    if (i < 0) return;
+    queue.splice(i, 1);
+    queue.push(job);
+  }
+
+  return { supported, available, init, synth, promote };
 })();

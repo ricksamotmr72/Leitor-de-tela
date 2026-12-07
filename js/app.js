@@ -66,8 +66,75 @@
     $('statusText').textContent = msg;
     const live = $('status'); live.textContent = ''; setTimeout(() => { live.textContent = msg; }, 30);
   }
-  function showLoading(t) { $('loadingText').textContent = t; $('loading').hidden = false; }
+  function showLoading(t) { $('loadingText').textContent = t; loadingStep(-1); $('loading').hidden = false; }
   function hideLoading() { $('loading').hidden = true; }
+  /** Barra da tela de carregamento: frac de 0 a 1 (ou -1 para esconder). */
+  function loadingStep(frac, t) {
+    if (t) $('loadingText').textContent = t;
+    const bar = $('loadingBar');
+    bar.hidden = frac < 0;
+    if (frac >= 0) bar.value = Math.round(frac * 100);
+  }
+  const nextFrame = () => new Promise((r) => setTimeout(r));
+
+  // Documentos pequenos (provas, atividades) são preparados por inteiro ao abrir: depois disso a
+  // leitura e a rolagem não disputam o processador com o desenho das páginas.
+  const PREP_TEXT_PAGES = 80;          // páginas do modo Texto montadas de uma vez
+  const PREP_PDF_PIXELS = 40e6;        // modo PDF: mantém todas as páginas desenhadas até ~160 MB
+  const keepAllPdf = () => doc.pages.reduce((s, p) => s + p.W * p.H, 0) * pdfScale() ** 2 <= PREP_PDF_PIXELS;
+  const PREP_VOICE_WAIT = 10000;       // espera máxima pelas primeiras frases da voz neural
+
+  async function prepareDocument(startWord) {
+    const pages = doc.pages, n = pages.length;
+    // 1) modo Texto: todas as páginas e o recorte das imagens
+    if (n <= PREP_TEXT_PAGES) {
+      for (let i = 0; i < n; i++) {
+        loadingStep(0.1 + 0.3 * i / n, `Preparando as páginas… ${i + 1} de ${n}`);
+        renderTextPage(pages[i]);
+        if (i % 5 === 4) await nextFrame();
+      }
+      const crops = [...cropJobs.values()];
+      if (crops.length) {
+        loadingStep(0.4, 'Preparando as imagens…');
+        await Promise.allSettled(crops);
+      }
+    }
+    // 2) modo PDF: desenha todas as páginas, se couberem na memória
+    if (keepAllPdf()) {
+      for (let i = 0; i < n; i++) {
+        loadingStep(0.45 + 0.25 * i / n, `Desenhando o PDF… página ${i + 1} de ${n}`);
+        await renderPdfPage(pages[i]);
+      }
+    }
+    // 3) voz neural: carrega o motor e gera as primeiras frases
+    const v = Voz.effective();
+    if (v && v.piper && doc.words.length) {
+      loadingStep(0.75, 'Preparando a voz…');
+      const ready = Voz.warm(v).then(() => {
+        loadingStep(0.85, 'Preparando a voz… primeiras frases');
+        return Voz.prefetch(upcomingChunks(startWord, 2));
+      }).catch(() => { /* a leitura escolhe outra voz */ });
+      await Promise.race([ready, new Promise((r) => setTimeout(r, PREP_VOICE_WAIT))]);
+      Voz.prefetch(upcomingChunks(startWord, 4)); // continua em segundo plano
+    }
+    loadingStep(1);
+  }
+
+  /** Os próximos trechos (como a leitura vai pedi-los) a partir da palavra i. */
+  function upcomingChunks(i, count) {
+    if (!doc.words.length) return [];
+    i = clamp(i, 0, doc.words.length - 1);
+    const next = chunkProvider(sentenceOfWord(i), i), out = [];
+    for (let c; out.length < count && (c = next());) out.push(c);
+    return out;
+  }
+
+  /** Parado num ponto (pausa, clique, troca de voz/velocidade): adianta o áudio de lá. */
+  let prefetchTimer = 0;
+  function prefetchFrom(i) {
+    clearTimeout(prefetchTimer);
+    prefetchTimer = setTimeout(() => { if (!R.playing && doc.words.length) Voz.prefetch(upcomingChunks(i, 3)); }, 400);
+  }
 
   // ================================================================== ABRIR PDF
   async function openFile(file) {
@@ -93,7 +160,7 @@
       const raw = [];
       const scanImgs = pdf.numPages <= MAX_IMAGE_PAGES;
       for (let n = 1; n <= pdf.numPages; n++) {
-        $('loadingText').textContent = `Lendo texto… página ${n} de ${pdf.numPages}`;
+        loadingStep(0.1 * (n - 1) / pdf.numPages, `Lendo texto… página ${n} de ${pdf.numPages}`);
         const page = await pdf.getPage(n);
         const vp = page.getViewport({ scale: 1 });
         const tc = await page.getTextContent();
@@ -127,6 +194,7 @@
       }
       updateImageUi();
       const saved = loadPosition();
+      await prepareDocument(saved > 0 ? saved : 0);
       if (saved > 0) {
         R.sent = -1; setSentence(sentenceOfWord(saved)); setWord(saved, true);
         msg += ` Continuando da página ${doc.words[saved].p + 1}.`;
@@ -451,7 +519,7 @@
     for (const e of entries) {
       const p = doc.pages[+e.target.dataset.p];
       if (!p) continue;
-      if (e.isIntersecting) renderPdfPage(p); else releasePdfPage(p);
+      if (e.isIntersecting) renderPdfPage(p); else if (!keepAllPdf()) releasePdfPage(p); // documento pequeno: as páginas ficam prontas
     }
   }, { root: viewer, rootMargin: '1200px 0px' });
 
@@ -751,6 +819,9 @@
   }
 
   // ---------- modo PDF
+  /** Escala de desenho do modo PDF (com resolução extra para a lupa). */
+  const pdfScale = () => S.zoom * Math.min(window.devicePixelRatio || 1, 2) * 1.5;
+
   async function renderPdfPage(p) {
     if (p.rendered || p.rendering || !doc.pdf) return;
     p.rendering = true;
@@ -758,7 +829,7 @@
     const pdf = doc.pdf;
     try {
       const page = await pdf.getPage(p.num);
-      let scale = S.zoom * Math.min(window.devicePixelRatio || 1, 2) * 1.5; // resolução extra para a lupa
+      let scale = pdfScale();
       const maxPx = 14e6;
       if (p.W * p.H * scale * scale > maxPx) scale = Math.sqrt(maxPx / (p.W * p.H));
       const vp = page.getViewport({ scale });
@@ -944,7 +1015,7 @@
     let keep = [];              // referências às falas (o Chrome descarta objetos soltos)
     let current = null;         // voz da leitura em andamento
     let neural = [];            // vozes neurais offline (Piper) encontradas na pasta "vozes"
-    let audioCtx = null, audioSrc = null;
+    let audioCtx = null, sources = []; // trechos de áudio já agendados (voz neural)
 
     const isPtBR = (v) => /^pt[-_]BR/i.test(v.lang);
     const isOnlineVoice = (v) => !v.localService;
@@ -1022,7 +1093,8 @@
       timers.forEach(clearTimeout); timers = [];
       current = null;
       if (tts) tts.cancel();
-      if (audioSrc) { try { audioSrc.stop(); } catch { /* já parou */ } audioSrc = null; }
+      for (const s of sources) { try { s.stop(); } catch { /* já parou */ } }
+      sources = [];
     }
 
     // ---------- voz neural offline (Piper): gera o áudio de cada frase e toca pelo Web Audio
@@ -1051,38 +1123,55 @@
       return times;
     }
 
-    function playBuffer(item, h, alive) {
-      return new Promise((resolve) => {
-        if (!alive()) { resolve(); return; }
-        const { c, a } = item;
-        const buf = audioCtx.createBuffer(1, a.pcm.length, a.sampleRate);
-        buf.copyToChannel(a.pcm, 0);
-        const src = audioCtx.createBufferSource();
-        src.buffer = buf;
-        const gain = audioCtx.createGain();
-        gain.gain.value = getPrefs().volume;
-        src.connect(gain).connect(audioCtx.destination);
-        const times = wordTimes(c, a.pcm, a.sampleRate);
-        const t0 = audioCtx.currentTime + 0.03;
-        let k = -1, finished = false;
-        const finish = () => { if (finished) return; finished = true; if (audioSrc === src) audioSrc = null; resolve(); };
-        src.onended = finish;
-        audioSrc = src;
-        src.start(t0);
-        h.onChunkStart(c);
-        // a marcação segue o relógio do próprio áudio: não acumula atraso
-        const tick = () => {
-          if (!alive() || finished) return;
-          const el = audioCtx.currentTime - t0;
-          let nk = k;
-          while (nk + 1 < times.length && times[nk + 1] <= el + 0.04) nk++;
-          if (nk !== k && nk >= 0) { k = nk; if (c.words[k] >= 0) h.onWord(c.words[k]); }
-          timers.push(setTimeout(tick, 30));
-        };
-        tick();
-        timers.push(setTimeout(finish, (buf.duration + 1.5) * 1000)); // garantia, caso "onended" não chegue
-      });
+    // Áudios já gerados ficam guardados (voz|velocidade|texto): voltar uma frase, clicar numa
+    // palavra já lida ou ouvir de novo uma imagem não precisa gerar outra vez.
+    const audioCache = new Map();      // chave → { p: Promise<{pcm, sampleRate}>, job }
+    const CACHE_SAMPLES = 9e6;         // ~7 min de áudio (~36 MB)
+    let prefetchGen = 0;
+    const audioKey = (voice, text) => voice.file + '|' + getPrefs().rate + '|' + text;
+
+    function trimCache() {
+      let total = 0;
+      for (const e of audioCache.values()) total += e.n || 0;
+      for (const [k, e] of audioCache) {
+        if (total <= CACHE_SAMPLES) break;
+        if (!e.n) continue;            // ainda gerando
+        total -= e.n; audioCache.delete(k);
+      }
     }
+
+    /** Áudio de um texto: do cache ou pedido ao motor. kind 'play' passa na frente de 'pre'. */
+    function getAudio(voice, text, kind, alive) {
+      const key = audioKey(voice, text);
+      let e = audioCache.get(key);
+      if (e) {
+        audioCache.delete(key); audioCache.set(key, e); // mais recente
+        if (kind === 'play' && e.job) PiperTTS.promote(e.job, alive);
+        return e.p;
+      }
+      const p = PiperTTS.synth(voice.file, text, getPrefs().rate, { kind, alive });
+      e = { p, job: p.job, n: 0 };
+      audioCache.set(key, e);
+      p.then((a) => { e.n = a.pcm.length; e.job = null; trimCache(); },
+        () => { if (audioCache.get(key) === e) audioCache.delete(key); });
+      return p;
+    }
+
+    /**
+     * Prepara com antecedência o áudio dos próximos trechos (ex.: ao abrir o PDF ou ao pausar),
+     * para a leitura começar na hora. Um novo pedido substitui o anterior.
+     * Devolve uma Promise que termina quando os trechos estiverem prontos.
+     */
+    function prefetch(chunks) {
+      const v = effective();
+      const gen = ++prefetchGen;
+      if (!v || !v.piper || !chunks.length) return Promise.resolve();
+      const alive = () => gen === prefetchGen;
+      return Promise.allSettled(chunks.map((c) => getAudio(v, c.text, 'pre', alive)));
+    }
+
+    // quanto de texto manter gerado à frente durante a leitura (~40 s de fala)
+    const AHEAD_CHARS = 600, AHEAD_MAX = 10;
 
     async function playNeural(voice, next, h, my) {
       const alive = () => my === session;
@@ -1097,21 +1186,82 @@
         audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
         await audioCtx.resume();
       } catch (e) { fail(e); return; }
+      if (!alive()) return;
+      ++prefetchGen; // a leitura assume: preparações antigas que ainda não começaram são descartadas
       // a 1ª vez leva alguns segundos (carregar a voz): avisa se demorar
-      timers.push(setTimeout(() => { if (alive() && !audioSrc && h.onStatus) h.onStatus('Preparando a voz neural…'); }, 700));
-      const make = () => {
-        const c = next();
-        return c ? PiperTTS.synth(voice.file, c.text, getPrefs().rate).then((a) => ({ c, a })) : Promise.resolve(null);
+      timers.push(setTimeout(() => { if (alive() && !sched.length && h.onStatus) h.onStatus('Preparando a voz neural…'); }, 700));
+
+      // trechos pedidos ao motor (em ordem), mantidos ~40 s à frente do que está tocando
+      const ahead = [];
+      let aheadChars = 0, exhausted = false;
+      const refill = () => {
+        while (!exhausted && ahead.length < AHEAD_MAX && (ahead.length < 2 || aheadChars < AHEAD_CHARS)) {
+          const c = next();
+          if (!c) { exhausted = true; break; }
+          const p = getAudio(voice, c.text, 'play', alive);
+          p.catch(() => { /* tratado quando chegar a vez dele */ });
+          ahead.push({ c, p }); aheadChars += c.text.length;
+        }
       };
-      let pending = make();
-      while (alive()) {
-        let item;
-        try { item = await pending; } catch (e) { fail(e); return; }
+
+      // trechos agendados no relógio do áudio: um começa exatamente quando o anterior termina,
+      // sem depender da tela estar livre naquele instante
+      const sched = [];
+      let tEnd = 0;
+      const tick = () => {
         if (!alive()) return;
-        if (!item) { current = null; h.onDone(); return; }
-        pending = make();           // prepara a próxima frase enquanto esta toca: sem pausas
-        pending.catch(() => { /* tratado no próximo ciclo */ });
-        await playBuffer(item, h, alive);
+        const now = audioCtx.currentTime;
+        while (sched.length > 1 && now >= sched[1].t0) sched.shift();
+        const it = sched[0];
+        if (it && now >= it.t0 && now < it.t1 + 0.3) {
+          if (!it.started) { it.started = true; h.onChunkStart(it.c); }
+          const el = now - it.t0;
+          let k = it.k;
+          while (k + 1 < it.times.length && it.times[k + 1] <= el + 0.04) k++;
+          if (k !== it.k && k >= 0) { it.k = k; if (it.c.words[k] >= 0) h.onWord(it.c.words[k]); }
+        }
+        timers.push(setTimeout(tick, 30));
+        if (timers.length > 200) timers = timers.slice(-20);
+      };
+      const until = (t) => new Promise((res) => {
+        const chk = () => { if (!alive() || audioCtx.currentTime >= t) res(); else setTimeout(chk, 50); };
+        chk();
+      });
+
+      refill();
+      tick();
+      while (alive()) {
+        if (!ahead.length) {                     // acabou: espera o último trecho terminar
+          await until(tEnd);
+          if (alive()) { current = null; h.onDone(); }
+          return;
+        }
+        const { c, p } = ahead.shift();
+        aheadChars -= c.text.length;
+        let a;
+        try {
+          a = await p;
+        } catch (err) {
+          if (!alive()) return;
+          if (err.name !== 'AbortError') { fail(err); return; }
+          try { a = await getAudio(voice, c.text, 'play', alive); } catch (e2) { if (alive() && e2.name !== 'AbortError') fail(e2); return; }
+        }
+        if (!alive()) return;
+        refill();
+        const buf = audioCtx.createBuffer(1, a.pcm.length, a.sampleRate);
+        buf.copyToChannel(a.pcm, 0);
+        const src = audioCtx.createBufferSource();
+        src.buffer = buf;
+        const gain = audioCtx.createGain();
+        gain.gain.value = getPrefs().volume;
+        src.connect(gain).connect(audioCtx.destination);
+        const t0 = Math.max(audioCtx.currentTime + 0.04, tEnd);
+        src.start(t0);
+        src.onended = () => { sources = sources.filter((s) => s !== src); };
+        sources.push(src);
+        tEnd = t0 + buf.duration;
+        sched.push({ c, t0, t1: tEnd, times: wordTimes(c, a.pcm, a.sampleRate), k: -1, started: false });
+        await until(tEnd - 1.5);                 // agenda o próximo um pouco antes deste terminar
       }
     }
 
@@ -1226,7 +1376,7 @@
 
     return {
       available: !!tts || !!(window.PiperTTS && PiperTTS.supported()),
-      load, loadNeural, warm, visible, best, effective, syncFor, play, cancel, test,
+      load, loadNeural, warm, visible, best, effective, syncFor, play, cancel, test, prefetch,
       isPtBR, isOnlineVoice, isOnline, quality, shortName, usable,
       voices: () => voices,
       current: () => current,
@@ -1484,11 +1634,13 @@
     Voz.cancel();
     savePosition();
     updatePlayBtn();
+    if (R.cur >= 0) prefetchFrom(R.cur);
     if (!silent) say('Pausado');
   }
 
   function stop(silent) {
     pause(true);
+    clearTimeout(prefetchTimer);
     clearWordHl(); clearSentenceHl();
     R.cur = -1; R.sent = -1;
     requestOverlay(true);
@@ -1499,7 +1651,7 @@
 
   function jumpToWord(i) {
     if (R.playing) speakFromWord(i);
-    else { setSentence(sentenceOfWord(i)); setWord(i); }
+    else { setSentence(sentenceOfWord(i)); setWord(i); prefetchFrom(i); }
   }
 
   function moveSentence(dir) {
@@ -1513,7 +1665,7 @@
   }
 
   function restartIfPlaying() {
-    if (!R.playing) return;
+    if (!R.playing) { if (R.cur >= 0) prefetchFrom(R.cur); return; }
     clearTimeout(R.restartTimer);
     R.restartTimer = setTimeout(() => { if (R.playing) speakFromWord(R.cur); }, 300);
   }

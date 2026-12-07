@@ -17,6 +17,8 @@ O QUE ELE FAZ
   - Lupa: segue o mouse ou a palavra que está sendo lida (círculo, retângulo ou faixa)
   - Régua de leitura: escurece a tela e deixa só uma faixa visível
   - Temas: claro, escuro, sépia e dois de alto contraste; inverter cores; tons de cinza
+  - Ao abrir, prepara o documento inteiro (páginas, imagens e as primeiras frases da voz),
+    para a leitura não engasgar depois. Provas e PDFs pequenos ficam todos prontos na memória
   - Lembra onde você parou em cada arquivo e guarda suas preferências
   - Pula cabeçalhos, rodapés e números de página repetidos (dá para desligar em Ajustes)
   - Prepara o texto para a voz: junta palavras hifenizadas ("membra-na" vira "membrana"),
@@ -49,7 +51,8 @@ ATALHOS
 VOZES
   Escolha a voz no menu 🗣 da barra superior (já mostra só português do Brasil).
   - "Neural — natural e sem internet": voz Faber (Piper), bem mais natural que as do Windows
-    e funciona offline. Na primeira leitura leva alguns segundos para carregar.
+    e funciona offline. Ela gera o áudio uns 40 segundos à frente do que está lendo. Se mesmo
+    assim engasgar, o computador está lento demais para ela: use uma voz "Neste computador".
   - "Neste computador": vozes do Windows, funcionam sem internet.
   - "Online — mais realistas" (★ = voz neural "Natural"): aparecem no Microsoft Edge com internet.
   - "Automática": usa a melhor voz online quando há conexão; sem internet, usa a voz neural

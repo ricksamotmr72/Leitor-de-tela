@@ -205,7 +205,7 @@
 
 <div id="dropHint" hidden>Solte o PDF aqui</div>
 
-<div id="loading" hidden role="status"><div class="spinner"></div><span id="loadingText">Carregando…</span></div>
+<div id="loading" hidden role="status"><div class="spinner"></div><span id="loadingText">Carregando…</span><progress id="loadingBar" max="100" value="0" hidden></progress></div>
 
 <dialog id="helpDialog" aria-labelledby="helpTitle">
   <h2 id="helpTitle">Atalhos de teclado</h2>
@@ -246,10 +246,11 @@
 <div id="status" class="sr-only" aria-live="polite"></div>
 <footer id="statusbar"><span id="statusText">Nenhum documento aberto</span><span id="voiceInfo"></span></footer>
 
-<!-- PDF.js local (sem internet). O worker é carregado como script normal
-     para funcionar ao abrir o arquivo direto do disco (file://). -->
+<!-- PDF.js local (sem internet). Pelo servidor local (Abrir Leitor.bat), o PDF é processado num
+     Worker separado e não trava a leitura. Aberto direto do disco (file://) não há Worker:
+     o processamento é carregado como script normal. -->
 <script src="lib/pdf.min.js"></script>
-<script src="lib/pdf.worker.min.js"></script>
+<script>if (location.protocol === 'file:') document.write('<script src="lib/pdf.worker.min.js"><\/script>');</script>
 <script src="js/piper.js"></script>
 <script src="js/app.js"></script>
 </body>
