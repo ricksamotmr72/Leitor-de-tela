@@ -40,14 +40,38 @@ async function phonemize(text) {
 }
 
 /**
- * Vozes do Piper 1.5+ agrupam ditongos ("aɪ", "eɪ", "oʊ") num só fonema.
- * O espeak devolve os fonemas separados; aqui os números são refeitos com o mapa da própria voz.
+ * O conversor de fonemas daqui (espeak-ng mais antigo) escreve alguns sons de um jeito diferente
+ * do espeak usado para treinar as vozes mais novas. Ex.: no português, o "r" de "problema" sai
+ * como "r", mas a voz Faber aprendeu "ɾ" (e quase nunca ouviu "r"), então engolia o R.
+ * Quando a voz informa quantas vezes ouviu cada fonema no treino (phoneme_counts), um fonema
+ * que ela praticamente não conhece é trocado pelo equivalente que ela conhece.
+ */
+const SUBST = { r: 'ɾ', 'æ': 'ɐ', y: 'ɪ', 'ʀ': 'ʁ' }; // fonema do espeak antigo → do espeak novo
+const DROP = new Set(['ə']);                     // vogal de apoio ("pɔɾəta"): sem equivalente, sai
+const MIN_SEEN = 20;
+
+function adapt(list) {
+  const counts = config.phoneme_counts;
+  if (!counts) return list;
+  const known = (p) => (counts[p] || 0) >= MIN_SEEN;
+  const out = [];
+  for (const p of list) {
+    if (known(p) || p === ' ' || !config.phoneme_id_map[p]) { out.push(p); continue; }
+    if (SUBST[p] && known(SUBST[p])) out.push(SUBST[p]);
+    else if (!DROP.has(p)) out.push(p);
+  }
+  return out;
+}
+
+/**
+ * Refaz os números dos fonemas com o mapa da própria voz: aplica adapt() e, nas vozes do
+ * Piper 1.5+, agrupa ditongos ("aɪ", "eɪ", "oʊ") num só fonema (o espeak os devolve separados).
  */
 function idsFor(ph) {
   const map = config.phoneme_id_map;
-  const clusters = config.vowel_clusters;
-  if (!ph.phonemes || !Array.isArray(clusters) || !clusters.length || !map) return ph.phoneme_ids;
-  const list = Array.isArray(ph.phonemes[0]) ? ph.phonemes.flat() : ph.phonemes;
+  if (!ph.phonemes || !map) return ph.phoneme_ids;
+  const list = adapt(Array.isArray(ph.phonemes[0]) ? ph.phonemes.flat() : ph.phonemes);
+  const clusters = Array.isArray(config.vowel_clusters) ? config.vowel_clusters : [];
   const keys = clusters.map((c) => (Array.isArray(c) ? c.join('') : String(c)));
   const seq = [];
   for (let i = 0; i < list.length; i++) {
