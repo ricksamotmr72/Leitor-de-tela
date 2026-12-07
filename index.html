@@ -119,6 +119,11 @@
   </fieldset>
 
   <fieldset>
+    <legend>📖 Leitura do PDF</legend>
+    <label class="check"><input type="checkbox" id="skipFurniture"> Pular cabeçalhos, rodapés e números de página</label>
+  </fieldset>
+
+  <fieldset>
     <legend>📄 Modo PDF</legend>
     <label>Zoom <output id="zoomOut"></output>
       <input type="range" id="zoom" min="0.5" max="4" step="0.25">
@@ -220,6 +225,7 @@
      para funcionar ao abrir o arquivo direto do disco (file://). -->
 <script src="lib/pdf.min.js"></script>
 <script src="lib/pdf.worker.min.js"></script>
+<script src="js/piper.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

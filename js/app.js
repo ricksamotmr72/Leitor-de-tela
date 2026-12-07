@@ -3,7 +3,6 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const viewer = $('viewer'), textView = $('textView'), pdfView = $('pdfView');
-  const synth = window.speechSynthesis;
 
   if (!window.pdfjsLib) { alert('Não foi possível carregar a biblioteca PDF.js (pasta lib).'); return; }
   pdfjsLib.GlobalWorkerOptions.workerSrc = 'lib/pdf.worker.min.js';
@@ -19,7 +18,7 @@
     theme: 'light', invert: false, pdfDark: false, grayscale: false,
     fontSize: 28, fontFamily: 'Verdana, Geneva, sans-serif', lineHeight: 1.7,
     letterSpacing: 0.02, wordSpacing: 0.1, maxWidth: 60,
-    zoom: 1.5, view: 'text',
+    zoom: 1.5, view: 'text', skipFurniture: true,
     sync: {}, voice: 'auto', voiceVersion: 2, allVoices: false, rate: 1, pitch: 1, volume: 1, follow: true, hlSentence: true,
     lens: false, lensZoom: 2.5, lensSize: 320, lensShape: 'circle', lensMode: 'mouse',
     ruler: false, rulerHeight: 90,
@@ -35,7 +34,7 @@
   const BIND = {
     theme: 'select', invert: 'check', pdfDark: 'check', grayscale: 'check',
     fontSize: 'num', fontFamily: 'select', lineHeight: 'num', letterSpacing: 'num', wordSpacing: 'num', maxWidth: 'num',
-    zoom: 'num', pitch: 'num', volume: 'num', follow: 'check', hlSentence: 'check', allVoices: 'check',
+    zoom: 'num', pitch: 'num', volume: 'num', follow: 'check', hlSentence: 'check', allVoices: 'check', skipFurniture: 'check',
     lensZoom: 'num', lensSize: 'num', lensShape: 'select', lensMode: 'select', rulerHeight: 'num',
   };
   const FMT = {
@@ -48,9 +47,8 @@
   // ------------------------------------------------------------------ estado
   const doc = { pdf: null, name: '', key: '', text: '', pages: [], words: [], sentences: [] };
   const R = {
-    playing: false, gen: 0, cur: -1, sent: -1, utter: null,
+    playing: false, cur: -1, sent: -1,
     curEls: [], sentEls: [], restartTimer: 0, userScrollAt: 0, saveTimer: 0,
-    estTimer: 0, watchTimer: 0, voiceUsed: null,
   };
 
   // ------------------------------------------------------------------ utilidades
@@ -88,24 +86,19 @@
       const pdf = await task.promise;
       Object.assign(doc, { pdf, name: file.name, key: 'pos:' + file.name + ':' + file.size, text: '', pages: [], words: [], sentences: [] });
 
-      let text = '';
+      // 1º passo: linhas de cada página (guardadas para poder refazer o texto sem reabrir o PDF)
+      const raw = [];
       for (let n = 1; n <= pdf.numPages; n++) {
         $('loadingText').textContent = `Lendo texto… página ${n} de ${pdf.numPages}`;
         const page = await pdf.getPage(n);
         const vp = page.getViewport({ scale: 1 });
         const tc = await page.getTextContent();
-        const built = buildPageText(tc.items);
-        doc.pages.push({
-          idx: n - 1, num: n, base: text.length, len: built.text.length, segs: built.segs,
-          W: vp.width, H: vp.height, vt: vp.transform, firstWord: 0, lastWord: 0,
-        });
-        text += built.text + '\n\n';
+        raw.push({ lines: extractLines(tc.items), W: vp.width, H: vp.height, vt: vp.transform });
         page.cleanup();
         if (n % 4 === 0) await new Promise((r) => setTimeout(r));
       }
-      doc.text = text;
-      indexWords();
-      indexSentences();
+      doc.raw = raw;
+      rebuildText();
       buildViews();
       R.cur = -1; R.sent = -1;
 
@@ -121,8 +114,8 @@
       } else if (emptyPages) {
         msg += ` ${emptyPages} página(s) sem texto (imagem).`;
       }
-      const saved = parseInt(store.get(doc.key), 10);
-      if (saved > 0 && saved < doc.words.length) {
+      const saved = loadPosition();
+      if (saved > 0) {
         R.sent = -1; setSentence(sentenceOfWord(saved)); setWord(saved, true);
         msg += ` Continuando da página ${doc.words[saved].p + 1}.`;
       } else {
@@ -138,35 +131,120 @@
     }
   }
 
-  /** Monta o texto de uma página a partir dos itens do PDF.js, guardando onde cada item começa. */
-  function buildPageText(items) {
-    let t = '';
-    const segs = [];
-    let prev = null, eol = false;
+  // ---------- Extração: itens do PDF.js → linhas → texto
+  /** Limpa caracteres típicos de PDF sem mudar o sentido: ligaduras (ﬁ, ﬂ), nulos, hífen invisível. */
+  function cleanPdfString(s) {
+    return s.replace(/\u0000/g, '')
+      .replace(/[ﬀ-ﬆ]/g, (c) => c.normalize('NFKC'))
+      .replace(/­$/, '-').replace(/[­​-‍﻿]/g, '')
+      .replace(/ /g, ' ');
+  }
+
+  /** Agrupa os itens de texto em linhas (mesma altura na página). */
+  function extractLines(items) {
+    const lines = [];
+    let cur = null, eol = false;
     for (const it of items) {
       if (typeof it.str !== 'string') continue;
-      const str = it.str.replace(/\u0000/g, '');
+      const str = cleanPdfString(it.str);
       if (!str) { if (it.hasEOL) eol = true; continue; }
       const tr = it.transform;
       const x = tr[4], y = tr[5];
       const h = Math.hypot(tr[2], tr[3]) || it.height || 10;
-      if (prev) {
-        const dy = prev.y - y; // > 0 = desceu
-        const sameLine = Math.abs(dy) < Math.min(h, prev.h) * 0.5;
-        if (eol || !sameLine) {
-          const para = dy > Math.max(h, prev.h) * 1.9 || dy < -prev.h * 0.5 || x < prev.x0 - 2 * h && dy > 1.5 * h;
-          t += para ? '\n\n' : '\n';
-        } else if (!/\s$/.test(t) && !/^\s/.test(str) && x - prev.x2 > h * 0.15) {
-          t += ' ';
-        }
-      }
-      const s = t.length;
-      t += str;
-      segs.push({ s, e: t.length, tr, w: it.width, h });
-      prev = { x0: x, x2: x + it.width, y, h };
+      // tolerância pela maior fonte: números sobrescritos (notas) ficam na mesma linha
+      const sameLine = cur && !eol && Math.abs(cur.y - y) < Math.max(h, cur.h) * 0.5;
+      if (!sameLine) { cur = { y, h, x0: x, x1: x + it.width, parts: [], text: '' }; lines.push(cur); }
+      cur.parts.push({ str, tr, x, w: it.width, h });
+      cur.x0 = Math.min(cur.x0, x); cur.x1 = Math.max(cur.x1, x + it.width); cur.h = Math.max(cur.h, h);
+      cur.text += (cur.text && !/\s$/.test(cur.text) && !/^\s/.test(str) ? ' ' : '') + str;
       eol = !!it.hasEOL;
     }
-    return { text: t, segs };
+    return lines;
+  }
+
+  /** 2º passo: marca cabeçalhos, rodapés e números de página (repetidos nas margens) para não serem lidos. */
+  function markFurniture(raw) {
+    const norm = (s) => s.trim().toLowerCase().replace(/\d+/g, '#').replace(/\s+/g, ' ');
+    const inMargin = (l, H) => (l.y > H * 0.91 ? 't' : l.y < H * 0.09 ? 'b' : '');
+    const counts = new Map();
+    for (const r of raw) {
+      const seen = new Set();
+      for (const l of r.lines) {
+        const m = inMargin(l, r.H);
+        if (!m || l.text.length > 120) continue;
+        const key = m + '|' + norm(l.text);
+        if (!seen.has(key)) { seen.add(key); counts.set(key, (counts.get(key) || 0) + 1); }
+      }
+    }
+    const minRepeat = Math.max(2, Math.ceil(raw.length * 0.4));
+    for (const r of raw) {
+      for (const l of r.lines) {
+        l.skip = false;
+        if (!S.skipFurniture) continue;
+        const m = inMargin(l, r.H);
+        if (!m || l.text.length > 120) continue;
+        const n = norm(l.text);
+        const pageNumber = /^[-–—]?\s*(p[aá]g(ina)?\.?\s*)?#(\s*(de|of|\/)\s*#)?\s*[-–—]?$/.test(n);
+        l.skip = pageNumber || (raw.length >= 3 && counts.get(m + '|' + n) >= minRepeat);
+      }
+    }
+  }
+
+  /**
+   * 3º passo: monta o texto da página a partir das linhas, guardando onde cada item começa (segs),
+   * para que a marcação no modo PDF saiba a posição de cada palavra.
+   */
+  function buildPageText(lines) {
+    const keep = lines.filter((l) => !l.skip);
+    // largura típica de uma linha "cheia" (para reconhecer títulos e fim de parágrafo)
+    const widths = keep.filter((l) => l.text.length > 25).map((l) => l.x1 - l.x0).sort((a, b) => a - b);
+    const typical = widths.length >= 3 ? widths[Math.floor(widths.length * 0.75)] : 0;
+    let t = '';
+    const segs = [];
+    let prev = null;
+    for (const line of keep) {
+      if (prev) t += lineBreak(prev, line, typical);
+      let px2 = null;
+      for (const part of line.parts) {
+        if (px2 !== null && !/\s$/.test(t) && !/^\s/.test(part.str) && part.x - px2 > part.h * 0.15) t += ' ';
+        const s = t.length;
+        t += part.str;
+        segs.push({ s, e: t.length, tr: part.tr, w: part.w, h: part.h });
+        px2 = part.x + part.w;
+      }
+      prev = line;
+    }
+    return { text: t, segs, skipped: lines.length - keep.length };
+  }
+
+  /** Quebra entre duas linhas: '\n' (mesma frase/parágrafo) ou '\n\n' (novo parágrafo, título, item de lista). */
+  function lineBreak(a, b, typical) {
+    const dy = a.y - b.y; // > 0 = desceu
+    const h = Math.max(a.h, b.h);
+    if (dy > h * 1.9 || dy < -a.h * 0.5 || (b.x0 < a.x0 - 2 * h && dy > 1.5 * h)) return '\n\n';
+    const at = a.text.trim(), bt = b.text.trim();
+    if (/^([•▪●■◦▶►*–—-]|\d{1,2}[.)])\s/.test(bt)) return '\n\n';           // item de lista
+    if (typical && a.x1 - a.x0 < typical * 0.7 &&                            // linha curta: título ou fim de parágrafo
+        /^[\p{Lu}\d"“(]/u.test(bt) && !/[,;:\-–]$/.test(at)) return '\n\n';
+    return '\n';
+  }
+
+  /** Refaz texto, palavras e frases a partir das linhas guardadas (ao abrir ou ao mudar a opção de cabeçalhos). */
+  function rebuildText() {
+    markFurniture(doc.raw);
+    let text = '';
+    doc.pages = doc.raw.map((r, idx) => {
+      const built = buildPageText(r.lines);
+      const p = {
+        idx, num: idx + 1, base: text.length, len: built.text.length, segs: built.segs, skipped: built.skipped,
+        W: r.W, H: r.H, vt: r.vt, firstWord: 0, lastWord: 0,
+      };
+      text += built.text + '\n\n';
+      return p;
+    });
+    doc.text = text;
+    indexWords();
+    indexSentences();
   }
 
   function indexWords() {
@@ -195,12 +273,17 @@
       if (!last) {
         const t = wordText(i), nt = wordText(i + 1);
         const gap = doc.text.slice(W[i].e, W[i + 1].s);
-        if (W[i + 1].p !== W[i].p || gap.includes('\n\n')) end = true;
+        const pageBreak = W[i + 1].p !== W[i].p;
+        if (pageBreak) {
+          // frase que continua na próxima página não é cortada
+          end = !(/^\p{Ll}/u.test(nt) || /[,;:\-–]$/.test(t));
+        } else if (gap.includes('\n\n')) end = true;
         else if (/[.!?…]+["'”’»)\]]*$/.test(t)) {
           const core = t.replace(/["'”’»)\]]+$/, '').replace(/^[("'“‘«[]+/, '');
           const strong = /[!?…]$/.test(core);
+          const listNum = i === w0 && /^\d{1,3}[.)]$/.test(core);       // "1." no início de item de lista
           const abbr = !strong && (/^\p{Lu}\.$/u.test(core) || ABBR.has(core.slice(0, -1).toLowerCase()));
-          end = strong || (!abbr && !/^[a-zà-ÿ]/.test(nt));
+          end = strong || (!abbr && !listNum && !/^\p{Ll}/u.test(nt));
         } else if (i - w0 >= 30 && /[,;:]$/.test(t)) end = true;
         else if (i - w0 >= 60) end = true;
       }
@@ -209,10 +292,10 @@
     doc.sentences = out;
   }
 
-  /** Palavra hifenizada no fim da linha ("pala-" + "vra"). */
+  /** Palavra hifenizada no fim da linha ("pala-" + "vra"), inclusive de uma página para a outra. */
   function hyphenJoin(i) {
     const W = doc.words;
-    if (i + 1 >= W.length || W[i + 1].p !== W[i].p) return false;
+    if (i + 1 >= W.length) return false;
     return /\p{L}-$/u.test(wordText(i)) && /^\p{Ll}/u.test(wordText(i + 1)) && doc.text.slice(W[i].e, W[i + 1].s).includes('\n');
   }
 
@@ -295,7 +378,10 @@
         else if (!hyphenJoin(i - 1)) para.appendChild(document.createTextNode(' '));
       }
       const sp = document.createElement('span');
-      sp.className = 'w'; sp.dataset.i = i; sp.textContent = doc.text.slice(W[i].s, W[i].e);
+      sp.className = 'w'; sp.dataset.i = i;
+      // "membra-" + "na" aparece como "membrana" (o hífen de fim de linha some)
+      const wt = doc.text.slice(W[i].s, W[i].e);
+      sp.textContent = i + 1 < p.lastWord && hyphenJoin(i) ? wt.slice(0, -1) : wt;
       para.appendChild(sp);
       p.wordEls[i - p.firstWord] = sp;
     }
@@ -472,7 +558,7 @@
       requestOverlay(true);
     }
     clearTimeout(R.saveTimer);
-    R.saveTimer = setTimeout(() => store.set(doc.key, String(R.cur)), 1500);
+    R.saveTimer = setTimeout(savePosition, 1500);
   }
 
   function refreshHighlights() {
@@ -497,78 +583,358 @@
     if (move) viewer.scrollTo(opts);
   }
 
-  // ================================================================== NARRAÇÃO
-  let voices = [];
-  const failedOnline = new Set(); // vozes online que falharam nesta sessão (sem conexão)
-  const isPtBR = (v) => /^pt[-_]BR/i.test(v.lang);
-  const isOnlineVoice = (v) => !v.localService;
-  const isOnline = () => navigator.onLine !== false;
-  // qualidade: vozes neurais "Natural" > outras online > vozes do computador
-  const quality = (v) => (/natural|neural/i.test(v.name) ? 3 : isOnlineVoice(v) ? 2 : 1);
-  const shortName = (v) => v.name.replace(/^Microsoft\s+/i, '').replace(/\s*-\s*(Portuguese|Português).*$/i, '').trim();
-  // correção de atraso da marcação (%), guardada por voz; velocidade de fala aprendida por voz
-  const SYNC_DEFAULT = 6;
-  const speedCal = {};
-  const syncFor = (v) => {
-    const x = S.sync && S.sync[v ? v.voiceURI : 'default'];
-    return typeof x === 'number' ? x : SYNC_DEFAULT;
-  };
+  // ================================================================== CAMADA DE VOZ (síntese)
+  /**
+   * Motor de síntese isolado do documento. Escolhe a voz, fala uma fila de trechos
+   * e avisa qual palavra está sendo falada. Não sabe nada sobre páginas ou PDF:
+   * recebe trechos { text, starts[], words[] } de uma função "próximo trecho".
+   */
+  function createVoiceEngine(getPrefs) {
+    const tts = window.speechSynthesis;
+    let voices = [];
+    const failed = new Set();   // vozes online que falharam nesta sessão (sem conexão)
+    const speedCal = {};        // caracteres por segundo aprendidos (voz@velocidade)
+    let session = 0;            // invalida eventos de falas canceladas
+    let timers = [];
+    let keep = [];              // referências às falas (o Chrome descarta objetos soltos)
+    let current = null;         // voz da leitura em andamento
+    let neural = [];            // vozes neurais offline (Piper) encontradas na pasta "vozes"
+    let audioCtx = null, audioSrc = null;
+
+    const isPtBR = (v) => /^pt[-_]BR/i.test(v.lang);
+    const isOnlineVoice = (v) => !v.localService;
+    const isOnline = () => navigator.onLine !== false;
+    // qualidade: "Natural" online (Edge) > neural offline (Piper) > outras online > vozes do computador
+    const quality = (v) => (v.piper ? 2.5 : /natural|neural/i.test(v.name) ? 3 : isOnlineVoice(v) ? 2 : 1);
+    const shortName = (v) => v.name.replace(/^Microsoft\s+/i, '').replace(/\s*-\s*(Portuguese|Português).*$/i, '').trim();
+    const usable = (v) => (v.piper ? !failed.has(v.voiceURI) : !isOnlineVoice(v) || (isOnline() && !failed.has(v.voiceURI)));
+
+    function load() {
+      voices = neural.concat(tts ? tts.getVoices().slice() : []);
+      voices.sort((a, b) => quality(b) - quality(a) || a.name.localeCompare(b.name));
+    }
+
+    /** Procura as vozes neurais offline (só funciona aberto pelo servidor local). */
+    async function loadNeural() {
+      if (!window.PiperTTS || !PiperTTS.supported()) return false;
+      const found = [];
+      for (const n of NEURAL_VOICES) {
+        if (await PiperTTS.available(n.file)) {
+          found.push({ name: n.name, lang: n.lang, localService: true, default: false, voiceURI: 'piper:' + n.file, piper: true, file: n.file });
+        }
+      }
+      neural = found;
+      load();
+      return found.length > 0;
+    }
+
+    /** Deixa a voz neural carregada antes do primeiro "Ler" (leva alguns segundos). */
+    function warm(v) {
+      if (!v || !v.piper) return Promise.resolve();
+      return PiperTTS.init(v.file).catch((e) => { console.warn('Voz neural indisponível:', e); failed.add(v.voiceURI); throw e; });
+    }
+
+    /** Vozes oferecidas: português do Brasil (ou português, ou todas, se não houver). */
+    function visible() {
+      if (getPrefs().allVoices) return voices;
+      let list = voices.filter(isPtBR);
+      if (!list.length) list = voices.filter((v) => /^pt/i.test(v.lang));
+      return list.length ? list : voices;
+    }
+
+    function best() {
+      const cand = visible().filter(usable);
+      const pt = cand.filter(isPtBR);
+      return (pt.length ? pt : cand).slice().sort((a, b) => quality(b) - quality(a))[0] || null;
+    }
+
+    /** Voz que será usada de fato (troca para uma voz do computador se a online não estiver disponível). */
+    function effective() {
+      const pref = getPrefs().voice;
+      if (pref !== 'auto') {
+        const v = voices.find((x) => x.voiceURI === pref);
+        if (v && usable(v)) return v;
+      }
+      return best();
+    }
+
+    function syncFor(v) {
+      const x = (getPrefs().sync || {})[v ? v.voiceURI : 'default'];
+      return typeof x === 'number' ? x : SYNC_DEFAULT;
+    }
+
+    function makeUtterance(text, voice) {
+      const p = getPrefs();
+      const u = new SpeechSynthesisUtterance(text);
+      if (voice) { u.voice = voice; u.lang = voice.lang; } else u.lang = 'pt-BR';
+      u.rate = p.rate; u.pitch = p.pitch; u.volume = p.volume;
+      keep.push(u); if (keep.length > 8) keep.shift();
+      return u;
+    }
+
+    function cancel() {
+      session++;
+      timers.forEach(clearTimeout); timers = [];
+      current = null;
+      if (tts) tts.cancel();
+      if (audioSrc) { try { audioSrc.stop(); } catch { /* já parou */ } audioSrc = null; }
+    }
+
+    // ---------- voz neural offline (Piper): gera o áudio de cada frase e toca pelo Web Audio
+    /**
+     * Momento (s) em que cada palavra do trecho começa. O Piper não informa isso; como a duração
+     * exata do áudio é conhecida, distribui o tempo pelas letras de cada palavra (+ pausas de pontuação).
+     */
+    function wordTimes(chunk, pcm, sr) {
+      const thr = 0.015;
+      let a = 0, b = pcm.length - 1;
+      while (a < b && Math.abs(pcm[a]) < thr) a++;          // silêncio no início
+      while (b > a && Math.abs(pcm[b]) < thr) b--;          // silêncio no fim
+      const s0 = a / sr, s1 = Math.max(s0 + 0.1, b / sr);
+      const n = chunk.starts.length, w = [];
+      let total = 0;
+      for (let k = 0; k < n; k++) {
+        const seg = chunk.text.slice(chunk.starts[k], k + 1 < n ? chunk.starts[k + 1] : chunk.text.length);
+        const letters = (seg.match(/[\p{L}\p{N}]/gu) || []).length;
+        const pause = k < n - 1 ? (/[.!?…]\s*$/.test(seg) ? 5 : /[,;:]\s*$/.test(seg) ? 3 : 0) : 0;
+        w.push(letters + 1.5 + pause);
+        total += letters + 1.5 + pause;
+      }
+      const times = [];
+      let acc = 0;
+      for (let k = 0; k < n; k++) { times.push(s0 + (s1 - s0) * acc / total); acc += w[k]; }
+      return times;
+    }
+
+    function playBuffer(item, h, alive) {
+      return new Promise((resolve) => {
+        if (!alive()) { resolve(); return; }
+        const { c, a } = item;
+        const buf = audioCtx.createBuffer(1, a.pcm.length, a.sampleRate);
+        buf.copyToChannel(a.pcm, 0);
+        const src = audioCtx.createBufferSource();
+        src.buffer = buf;
+        const gain = audioCtx.createGain();
+        gain.gain.value = getPrefs().volume;
+        src.connect(gain).connect(audioCtx.destination);
+        const times = wordTimes(c, a.pcm, a.sampleRate);
+        const t0 = audioCtx.currentTime + 0.03;
+        let k = -1, finished = false;
+        const finish = () => { if (finished) return; finished = true; if (audioSrc === src) audioSrc = null; resolve(); };
+        src.onended = finish;
+        audioSrc = src;
+        src.start(t0);
+        h.onChunkStart(c);
+        // a marcação segue o relógio do próprio áudio: não acumula atraso
+        const tick = () => {
+          if (!alive() || finished) return;
+          const el = audioCtx.currentTime - t0;
+          let nk = k;
+          while (nk + 1 < times.length && times[nk + 1] <= el + 0.04) nk++;
+          if (nk !== k && nk >= 0) { k = nk; if (c.words[k] >= 0) h.onWord(c.words[k]); }
+          timers.push(setTimeout(tick, 30));
+        };
+        tick();
+        timers.push(setTimeout(finish, (buf.duration + 1.5) * 1000)); // garantia, caso "onended" não chegue
+      });
+    }
+
+    async function playNeural(voice, next, h, my) {
+      const alive = () => my === session;
+      const fail = (e) => {
+        if (!alive()) return;
+        console.warn('Voz neural falhou:', e);
+        failed.add(voice.voiceURI);
+        cancel();
+        h.onVoiceFailed(voice);
+      };
+      try {
+        audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+        await audioCtx.resume();
+      } catch (e) { fail(e); return; }
+      // a 1ª vez leva alguns segundos (carregar a voz): avisa se demorar
+      timers.push(setTimeout(() => { if (alive() && !audioSrc && h.onStatus) h.onStatus('Preparando a voz neural…'); }, 700));
+      const make = () => {
+        const c = next();
+        return c ? PiperTTS.synth(voice.file, c.text, getPrefs().rate).then((a) => ({ c, a })) : Promise.resolve(null);
+      };
+      let pending = make();
+      while (alive()) {
+        let item;
+        try { item = await pending; } catch (e) { fail(e); return; }
+        if (!alive()) return;
+        if (!item) { current = null; h.onDone(); return; }
+        pending = make();           // prepara a próxima frase enquanto esta toca: sem pausas
+        pending.catch(() => { /* tratado no próximo ciclo */ });
+        await playBuffer(item, h, alive);
+      }
+    }
+
+    /**
+     * Fala trechos em sequência. next() devolve o próximo trecho ou null quando acabou.
+     * O trecho seguinte já entra na fila quando o atual começa: não há silêncio entre frases.
+     * h = { onChunkStart(chunk), onWord(wordIndex), onDone(), onVoiceFailed(voice) }
+     */
+    function play(next, h) {
+      cancel();
+      const my = session;
+      const voice = effective();
+      current = voice;
+      if (voice && voice.piper) { playNeural(voice, next, h, my); return; }
+      if (!tts) { h.onVoiceFailed(voice); return; }
+      const online = !!voice && isOnlineVoice(voice);
+      let queued = 0, exhausted = false, lastStart = 0;
+
+      const alive = () => my === session;
+      const done = () => { if (alive() && exhausted && queued === 0) { current = null; h.onDone(); } };
+      const fail = () => { if (!alive()) return; failed.add(voice.voiceURI); cancel(); h.onVoiceFailed(voice); };
+      // voz online que não começa a falar em 6 s (internet instável) é trocada
+      const watch = (since) => timers.push(setTimeout(() => { if (alive() && lastStart < since) fail(); }, 6000));
+
+      const enqueue = () => {
+        if (!alive() || exhausted) return;
+        const chunk = next();
+        if (!chunk) { exhausted = true; done(); return; }
+        speakChunk(chunk);
+      };
+
+      function speakChunk(chunk) {
+        const p = getPrefs();
+        const u = makeUtterance(chunk.text, voice);
+        const calKey = (voice ? voice.voiceURI : 'default') + '@' + p.rate;
+        const corr = 1 + syncFor(voice) / 100; // correção de atraso escolhida para esta voz
+        let started = false, gotBoundary = false, ended = false, t0 = 0, lastK = -1;
+
+        // avisa a palavra que contém o caractere c (nunca volta para trás dentro do trecho)
+        const mark = (c) => {
+          const k = clamp(upperBound(chunk.starts, c, (x) => x) - 1, 0, chunk.words.length - 1);
+          if (k <= lastK) return;
+          lastK = k;
+          h.onWord(chunk.words[k]);
+        };
+        // vozes que não informam a palavra atual (ex.: Google no Chrome): estima pelo tempo
+        const estimate = () => {
+          if (!alive() || gotBoundary || ended) return;
+          const cps = speedCal[calKey] || 14 * p.rate;
+          mark((performance.now() - t0) / 1000 * cps * corr);
+          timers.push(setTimeout(estimate, 50));
+        };
+
+        u.onstart = () => {
+          if (!alive()) return;
+          started = true; t0 = lastStart = performance.now();
+          h.onChunkStart(chunk);
+          mark(0);
+          timers.push(setTimeout(estimate, 400));
+          enqueue();
+        };
+        u.onboundary = (e) => {
+          if (!alive() || (e.name && e.name !== 'word')) return;
+          gotBoundary = true;
+          // a correção adianta a marcação proporcionalmente ao avanço no trecho,
+          // compensando vozes cujos eventos chegam cada vez mais atrasados
+          mark(e.charIndex === 0 ? 0 : e.charIndex * corr + 0.5);
+        };
+        u.onend = () => {
+          if (!alive() || ended) return;
+          ended = true; queued--;
+          const dur = (performance.now() - t0) / 1000;
+          if (started && dur > 0.8 && chunk.text.length > 20) {
+            const measured = chunk.text.trim().length / dur;
+            speedCal[calKey] = speedCal[calKey] ? speedCal[calKey] * 0.7 + measured * 0.3 : measured;
+          }
+          if (online && queued > 0) watch(performance.now());
+          if (!started) enqueue(); // terminou sem começar (raro): segue a leitura
+          done();
+        };
+        u.onerror = (e) => {
+          if (!alive() || ended || e.error === 'interrupted' || e.error === 'canceled') return;
+          console.warn('Erro de voz:', e.error);
+          ended = true; queued--;
+          if (online) { fail(); return; }
+          if (!started) enqueue();
+          done();
+        };
+        if (online && queued === 0) watch(performance.now());
+        queued++;
+        tts.speak(u);
+      }
+
+      tts.resume();
+      // pequena espera após cancelar: alguns navegadores ignoram fala enviada logo após cancel()
+      timers.push(setTimeout(enqueue, 60));
+    }
+
+    /** Fala uma frase solta (botão "Testar voz"). */
+    function test(text) {
+      const v = effective();
+      if (v && v.piper) {
+        let once = false;
+        const noop = () => {};
+        play(() => (once ? null : (once = true, { text, starts: [0], words: [-1], si: -1 })),
+          { onChunkStart: noop, onWord: noop, onDone: noop, onVoiceFailed: noop });
+        return;
+      }
+      cancel();
+      if (tts) tts.speak(makeUtterance(text, v));
+    }
+
+    return {
+      available: !!tts || !!(window.PiperTTS && PiperTTS.supported()),
+      load, loadNeural, warm, visible, best, effective, syncFor, play, cancel, test,
+      isPtBR, isOnlineVoice, isOnline, quality, shortName, usable,
+      voices: () => voices,
+      current: () => current,
+      clearFailed: () => failed.clear(),
+      onVoicesChanged(fn) {
+        if (!tts) return;
+        if (tts.addEventListener) tts.addEventListener('voiceschanged', fn); else tts.onvoiceschanged = fn;
+      },
+    };
+  }
+
+  const SYNC_DEFAULT = 6; // correção de atraso padrão da marcação (%)
+  // vozes neurais offline (Piper) procuradas na pasta "vozes"; para incluir outra, baixe o .onnx e o .onnx.json
+  const NEURAL_VOICES = [
+    { file: 'vozes/pt_BR-faber-medium.onnx', name: 'Faber (neural, sem internet)', lang: 'pt-BR' },
+    { file: 'vozes/pt_BR-cadu-medium.onnx', name: 'Cadu (neural, sem internet)', lang: 'pt-BR' },
+    { file: 'vozes/pt_BR-jeff-medium.onnx', name: 'Jeff (neural, sem internet)', lang: 'pt-BR' },
+  ];
+  const Voz = createVoiceEngine(() => S);
+
+  // ---------- interface das vozes (menus, aviso, correção de atraso)
   function setSync(val) {
-    const v = effectiveVoice();
+    const v = Voz.effective();
     S.sync = Object.assign({}, S.sync, { [v ? v.voiceURI : 'default']: clamp(val, 0, 25) });
     updateSyncUi();
     saveSettings();
     restartIfPlaying();
   }
   function updateSyncUi() {
-    const v = syncFor(effectiveVoice());
+    const v = Voz.syncFor(Voz.effective());
     if (document.activeElement !== $('sync')) $('sync').value = v;
     $('syncOut').textContent = v + '%';
   }
-  const voiceUsable = (v) => !isOnlineVoice(v) || (isOnline() && !failedOnline.has(v.voiceURI));
 
-  /** Vozes exibidas no menu: português do Brasil (ou português, ou todas, se não houver). */
-  function visibleVoices() {
-    if (S.allVoices) return voices;
-    let list = voices.filter(isPtBR);
-    if (!list.length) list = voices.filter((v) => /^pt/i.test(v.lang));
-    return list.length ? list : voices;
-  }
+  function loadVoices() { Voz.load(); refreshVoiceUi(); }
 
-  function bestVoice() {
-    const cand = visibleVoices().filter(voiceUsable);
-    const pt = cand.filter(isPtBR);
-    const pool = pt.length ? pt : cand;
-    return pool.slice().sort((a, b) => quality(b) - quality(a))[0] || null;
-  }
-
-  /** Voz que será realmente usada (com troca automática para offline se a internet faltar). */
-  function effectiveVoice() {
-    if (S.voice !== 'auto') {
-      const pref = voices.find((v) => v.voiceURI === S.voice);
-      if (pref && voiceUsable(pref)) return pref;
-    }
-    return bestVoice();
-  }
-
-  function loadVoices() {
-    if (!synth) return;
-    voices = synth.getVoices().slice();
-    voices.sort((a, b) => quality(b) - quality(a) || a.name.localeCompare(b.name));
-    refreshVoiceUi();
+  /** Procura as vozes neurais e, se uma delas for a escolhida, já deixa carregada. */
+  function loadNeuralVoices() {
+    Voz.loadNeural().then(() => refreshVoiceUi()); // refreshVoiceUi já carrega a voz neural, se for a escolhida
   }
 
   function fillVoiceSelect(sel) {
-    const eff = effectiveVoice();
+    const eff = Voz.effective();
     sel.textContent = '';
     const auto = document.createElement('option');
     auto.value = 'auto';
-    auto.textContent = '✨ Automática' + (eff ? ' — ' + shortName(eff) : '');
+    auto.textContent = '✨ Automática' + (eff ? ' — ' + Voz.shortName(eff) : '');
     sel.appendChild(auto);
-    const list = visibleVoices();
+    const list = Voz.visible();
     const groups = [
-      [list.filter((v) => !isOnlineVoice(v)), '💻 Neste computador (sem internet)'],
-      [list.filter(isOnlineVoice), isOnline() ? '🌐 Online — mais realistas' : '🌐 Online — indisponíveis sem internet'],
+      [list.filter((v) => v.piper), '🧠 Neural — natural e sem internet'],
+      [list.filter((v) => !v.piper && !Voz.isOnlineVoice(v)), '💻 Neste computador (sem internet)'],
+      [list.filter(Voz.isOnlineVoice), Voz.isOnline() ? '🌐 Online — mais realistas' : '🌐 Online — indisponíveis sem internet'],
     ];
     for (const [vs, label] of groups) {
       if (!vs.length) continue;
@@ -577,8 +943,8 @@
       for (const v of vs) {
         const o = document.createElement('option');
         o.value = v.voiceURI;
-        o.textContent = shortName(v) + (S.allVoices || !isPtBR(v) ? ` (${v.lang})` : '') + (quality(v) === 3 ? ' ★' : '');
-        if (!voiceUsable(v)) { o.disabled = true; o.textContent += ' — sem conexão'; }
+        o.textContent = Voz.shortName(v) + (S.allVoices || !Voz.isPtBR(v) ? ` (${v.lang})` : '') + (Voz.quality(v) === 3 ? ' ★' : '');
+        if (!Voz.usable(v)) { o.disabled = true; o.textContent += ' — sem conexão'; }
         og.appendChild(o);
       }
       sel.appendChild(og);
@@ -589,152 +955,149 @@
   function refreshVoiceUi() {
     fillVoiceSelect($('voiceTop'));
     fillVoiceSelect($('voice'));
-    const eff = effectiveVoice();
+    const eff = Voz.effective();
+    // voz neural escolhida: já carrega em segundo plano (a 1ª carga leva alguns segundos)
+    if (eff && eff.piper) Voz.warm(eff).catch(() => { refreshVoiceUi(); say('A voz neural não pôde ser carregada; usando outra voz.'); });
     updateSyncUi();
+    const on = Voz.isOnline();
     const badge = $('netBadge');
-    badge.className = 'net-badge ' + (isOnline() ? 'online' : 'offline');
-    badge.textContent = isOnline() ? '🌐 Online' : '💻 Offline';
-    badge.title = isOnline() ? 'Conectado: vozes online disponíveis' : 'Sem internet: usando vozes do computador';
+    badge.className = 'net-badge ' + (on ? 'online' : 'offline');
+    badge.textContent = on ? '🌐 Online' : '💻 Offline';
+    badge.title = on ? 'Conectado: vozes online disponíveis' : 'Sem internet: usando vozes do computador';
 
     const warn = $('voiceWarn');
-    const pref = S.voice !== 'auto' && voices.find((v) => v.voiceURI === S.voice);
+    const pref = S.voice !== 'auto' && Voz.voices().find((v) => v.voiceURI === S.voice);
     if (pref && eff !== pref) {
-      warn.textContent = `⚠ A voz "${shortName(pref)}" precisa de internet. Usando "${eff ? shortName(eff) : '—'}" até a conexão voltar.`;
+      warn.textContent = `⚠ A voz "${Voz.shortName(pref)}" precisa de internet. Usando "${eff ? Voz.shortName(eff) : '—'}" até a conexão voltar.`;
       warn.hidden = false;
-    } else if (isOnline() && !visibleVoices().some(isOnlineVoice)) {
+    } else if (location.protocol === 'file:') {
+      warn.textContent = 'Para usar a voz neural sem internet (mais natural), abra o leitor pelo arquivo "Abrir Leitor.bat".';
+      warn.hidden = false;
+    } else if (on && !Voz.visible().some(Voz.isOnlineVoice)) {
       warn.textContent = 'Nenhuma voz online encontrada neste navegador. Abra o leitor no Microsoft Edge para ter as vozes "Natural", mais realistas.';
       warn.hidden = false;
     } else warn.hidden = true;
 
     $('voiceInfo').textContent = eff
-      ? `🗣 ${shortName(eff)} ${isOnlineVoice(eff) ? '(online)' : '(offline)'}`
-      : (synth ? 'Nenhuma voz encontrada' : 'Navegador sem suporte a voz');
+      ? `🗣 ${Voz.shortName(eff)} ${Voz.isOnlineVoice(eff) ? '(online)' : '(offline)'}`
+      : (Voz.available ? 'Nenhuma voz encontrada' : 'Navegador sem suporte a voz');
   }
 
   /** Se a voz efetiva mudou (ex.: internet caiu ou voltou), retoma a leitura com a nova voz. */
   function voiceMaybeChanged() {
     refreshVoiceUi();
-    const eff = effectiveVoice();
-    if (R.playing && R.voiceUsed && eff && eff.voiceURI !== R.voiceUsed) speakFromWord(R.cur);
+    const eff = Voz.effective(), cur = Voz.current();
+    if (R.playing && cur && eff && eff.voiceURI !== cur.voiceURI) speakFromWord(R.cur);
   }
 
-  function onlineVoiceFailed(uri) {
-    failedOnline.add(uri);
-    const eff = effectiveVoice();
-    say(eff ? `Voz online indisponível. Continuando com "${shortName(eff)}" (sem internet).` : 'Nenhuma voz disponível.');
-    refreshVoiceUi();
-    if (R.playing && eff) speakFromWord(R.cur); else pause(true);
+  // ================================================================== NARRAÇÃO (documento → voz)
+  /** Forma falada de uma palavra do PDF: tira sujeiras que a voz leria mal. '' = não falar. */
+  function speakForm(w) {
+    if (/^[•▪●■□◦▶►*·–—\-_|~=+<>/\\#]+$/.test(w)) return '';               // marcadores e símbolos soltos
+    let s = w
+      .replace(/\.{4,}|(?:\.\s?){4,}/g, ' ')                                  // pontilhado de sumário
+      .replace(/[¹²³⁴⁵⁶⁷⁸⁹⁰]+/g, '')                                         // chamada de nota sobrescrita
+      .replace(/\[\d+(?:\s?[,–-]\s?\d+)*\]/g, '')                             // citação [12] [3-5]
+      .replace(/[_*|~]+/g, ' ');
+    if (/^(https?:\/\/|www\.)/i.test(s)) {                                    // endereço: só o site
+      const host = s.replace(/^https?:\/\//i, '').replace(/^www\./i, '').split(/[/?#]/)[0].replace(/[.,;:)]+$/, '');
+      return 'link ' + host;
+    }
+    // palavra longa em CAIXA ALTA (títulos): algumas vozes soletram; siglas sem vogais (CNPJ) ficam
+    if (s.length >= 5 && !/\p{Ll}/u.test(s) && /\p{Lu}{5,}/u.test(s) && (s.match(/[AEIOUÁÉÍÓÚÂÊÔÃÕ]/g) || []).length >= 2) {
+      s = s.toLowerCase();
+    }
+    return s.trim();
   }
 
-  function makeUtterance(text) {
-    const u = new SpeechSynthesisUtterance(text);
-    const v = effectiveVoice();
-    if (v) { u.voice = v; u.lang = v.lang; } else u.lang = 'pt-BR';
-    u.rate = S.rate; u.pitch = S.pitch; u.volume = S.volume;
-    R.voiceUsed = v ? v.voiceURI : null;
-    return u;
-  }
-
-  function clearSpeechTimers() { clearTimeout(R.estTimer); clearTimeout(R.watchTimer); }
-
-  function speakFromWord(i) {
-    if (!synth) { say('Este navegador não tem síntese de voz. Use o Microsoft Edge ou o Google Chrome.'); return; }
-    if (!doc.words.length) return;
-    i = clamp(i, 0, doc.words.length - 1);
-    R.gen++; synth.cancel(); clearSpeechTimers();
-    R.playing = true; updatePlayBtn();
-    const si = sentenceOfWord(i);
-    setSentence(si); setWord(i);
-    const g = R.gen;
-    setTimeout(() => { if (g === R.gen && R.playing) speakSentence(si, i); }, 80);
-  }
-
-  function speakSentence(si, fromWord) {
-    if (si >= doc.sentences.length) { finished(); return; }
-    const sen = doc.sentences[si];
-    const w0 = fromWord !== undefined ? Math.max(fromWord, sen.w0) : sen.w0;
-    const voice = effectiveVoice();
-    const online = !!voice && isOnlineVoice(voice);
-    // vozes online podem parar em falas longas: divide em blocos de até 25 palavras
-    const w1 = online ? Math.min(sen.w1, w0 + 24) : sen.w1;
-    let txt = '';
-    const starts = [], idx = [];
+  /** Monta um trecho falável com as palavras w0..w1 e o mapa caractere → palavra. */
+  function buildChunk(si, w0, w1) {
+    let text = '';
+    const starts = [], words = [];
+    // título todo em CAIXA ALTA: fala em minúsculas (exceto siglas sem vogal, como CNPJ)
+    let allCaps = w1 > w0;
+    for (let i = w0; i <= w1 && allCaps; i++) if (/\p{Ll}/u.test(wordText(i))) allCaps = false;
     for (let i = w0; i <= w1; i++) {
       let w = wordText(i);
       const join = i < w1 && hyphenJoin(i);
       if (join) w = w.slice(0, -1);
-      starts.push(txt.length); idx.push(i);
-      txt += w + (join ? '' : ' ');
-    }
-    // símbolos que as vozes leem mal viram espaço (mesmo tamanho, índices preservados)
-    txt = txt.replace(/[•▪●■□◦▶►_|~]/g, ' ');
-    const g = R.gen;
-    const next = () => (w1 < sen.w1 ? speakSentence(si, w1 + 1) : speakSentence(si + 1));
-    if (!txt.trim()) { next(); return; }
-    const u = makeUtterance(txt);
-    let started = false, gotBoundary = false, t0 = 0, lastK = -1;
-    const calKey = (voice ? voice.voiceURI : 'default') + '@' + S.rate;
-    const cps = speedCal[calKey] || 14 * S.rate; // caracteres por segundo (aprendido a cada frase)
-    const corr = 1 + syncFor(voice) / 100;       // correção de atraso escolhida para esta voz
-
-    // mostra a palavra que contém o caractere c (nunca volta para trás dentro da fala)
-    const markChar = (c) => {
-      const k = clamp(upperBound(starts, c, (x) => x) - 1, 0, idx.length - 1);
-      if (k <= lastK) return;
-      lastK = k;
-      if (idx[k] !== R.cur) setWord(idx[k]);
-    };
-
-    // Vozes que não informam a palavra atual (ex.: Google no Chrome): estima pelo tempo.
-    const estimate = () => {
-      if (g !== R.gen || gotBoundary) return;
-      markChar((performance.now() - t0) / 1000 * cps * corr);
-      R.estTimer = setTimeout(estimate, 50);
-    };
-
-    u.onstart = () => {
-      if (g !== R.gen) return;
-      started = true; clearTimeout(R.watchTimer);
-      t0 = performance.now();
-      setSentence(si); lastK = 0; if (R.cur !== w0) setWord(w0);
-      R.estTimer = setTimeout(estimate, 400);
-    };
-    u.onboundary = (e) => {
-      if (g !== R.gen || (e.name && e.name !== 'word')) return;
-      gotBoundary = true; clearTimeout(R.estTimer);
-      // a correção adianta a marcação proporcionalmente ao avanço na frase,
-      // compensando vozes cujos eventos chegam cada vez mais atrasados
-      markChar(e.charIndex === 0 ? 0 : e.charIndex * corr + 0.5);
-    };
-    u.onend = () => {
-      if (g !== R.gen) return;
-      const dur = (performance.now() - t0) / 1000;
-      if (started && dur > 0.8 && txt.length > 20) {
-        const measured = txt.trim().length / dur;
-        speedCal[calKey] = speedCal[calKey] ? speedCal[calKey] * 0.7 + measured * 0.3 : measured;
+      let f = speakForm(w);
+      if (!f) continue;
+      if (allCaps && /[AEIOUÁÉÍÓÚÂÊÔÃÕ]/.test(f)) f = f.toLowerCase();
+      if (/^[.,;:!?…]+$/.test(f) && text) {   // pontuação que sobrou sozinha (ex.: "[12].") gruda na palavra anterior
+        text = text.trimEnd();
+        starts.push(text.length); words.push(i);
+        text += f + ' ';
+        continue;
       }
-      if (R.playing) { clearSpeechTimers(); next(); }
-    };
-    u.onerror = (e) => {
-      if (g !== R.gen || e.error === 'interrupted' || e.error === 'canceled') return;
-      console.warn('Erro de voz:', e.error);
-      clearSpeechTimers();
-      if (online) onlineVoiceFailed(voice.voiceURI);
-      else if (R.playing) next();
-    };
-    // voz online que não começa em 6 s (internet instável): troca para a voz do computador
-    if (online) {
-      R.watchTimer = setTimeout(() => {
-        if (g === R.gen && R.playing && !started) { synth.cancel(); onlineVoiceFailed(voice.voiceURI); }
-      }, 6000);
+      starts.push(text.length); words.push(i);
+      text += f + (join ? '' : ' ');
     }
-    R.utter = u; // evita que o navegador descarte o objeto antes do fim
-    synth.resume();
-    synth.speak(u);
+    return text.trim() ? { text, starts, words, si } : null;
+  }
+
+  /** Fornece os trechos a partir da palavra inicial: uma frase por trecho. */
+  function chunkProvider(si, fromWord) {
+    let s = si, w = fromWord;
+    return () => {
+      while (s < doc.sentences.length) {
+        const sen = doc.sentences[s];
+        const w0 = Math.max(w === undefined ? sen.w0 : w, sen.w0);
+        // as vozes do Google param em falas longas: só para elas, trechos de até 25 palavras
+        const v = Voz.effective();
+        const maxW = v && /google/i.test(v.name) ? 25 : 90;
+        let w1 = Math.min(sen.w1, w0 + maxW - 1);
+        if (w1 < sen.w1) { // prefere dividir depois de uma vírgula
+          for (let k = w1; k > w0 + maxW / 2; k--) if (/[,;:]$/.test(wordText(k))) { w1 = k; break; }
+        }
+        const chunk = buildChunk(s, w0, w1);
+        if (w1 < sen.w1) w = w1 + 1; else { s++; w = undefined; }
+        if (chunk) return chunk;
+      }
+      return null;
+    };
+  }
+
+  function speakFromWord(i) {
+    if (!Voz.available) { say('Este navegador não tem síntese de voz. Use o Microsoft Edge ou o Google Chrome.'); return; }
+    if (!doc.words.length) return;
+    i = clamp(i, 0, doc.words.length - 1);
+    R.playing = true; updatePlayBtn();
+    const si = sentenceOfWord(i);
+    setSentence(si); setWord(i);
+    Voz.play(chunkProvider(si, i), {
+      onChunkStart: (c) => { if (R.playing) setSentence(c.si); },
+      onWord: (wi) => { if (R.playing && wi !== R.cur) setWord(wi); },
+      onDone: () => finished(),
+      onStatus: (m) => say(m),
+      onVoiceFailed: (failedVoice) => {
+        const eff = Voz.effective();
+        const nome = failedVoice ? `"${Voz.shortName(failedVoice)}"` : 'A voz escolhida';
+        say(eff ? `${nome} não está disponível agora. Continuando com "${Voz.shortName(eff)}".` : 'Nenhuma voz disponível.');
+        refreshVoiceUi();
+        if (R.playing && eff) speakFromWord(R.cur); else pause(true);
+      },
+    });
+  }
+
+  /** Posição de leitura salva como página + palavra dentro da página (resiste a mudanças na extração). */
+  function savePosition() {
+    if (!doc.key || R.cur < 0 || !doc.words[R.cur]) return;
+    const p = doc.pages[doc.words[R.cur].p];
+    store.set(doc.key, JSON.stringify({ v: 2, p: p.idx, k: R.cur - p.firstWord }));
+  }
+  function loadPosition() {
+    try {
+      const o = JSON.parse(store.get(doc.key) || 'null');
+      if (!o || o.v !== 2 || !doc.pages[o.p]) return -1;
+      const p = doc.pages[o.p];
+      if (p.firstWord === p.lastWord) return -1;
+      return clamp(p.firstWord + o.k, p.firstWord, p.lastWord - 1);
+    } catch { return -1; }
   }
 
   function finished() {
-    R.playing = false; R.gen++; clearSpeechTimers(); updatePlayBtn();
+    R.playing = false; updatePlayBtn(); savePosition();
     say('Fim do documento.');
   }
 
@@ -756,8 +1119,9 @@
   }
 
   function pause(silent) {
-    R.playing = false; R.gen++; clearSpeechTimers();
-    if (synth) synth.cancel();
+    R.playing = false;
+    Voz.cancel();
+    savePosition();
     updatePlayBtn();
     if (!silent) say('Pausado');
   }
@@ -993,6 +1357,15 @@
     if (changed === 'zoom') relayoutPdf();
     if (changed === 'hlSentence') refreshHighlights();
     if (changed === 'allVoices') refreshVoiceUi();
+    if (changed === 'skipFurniture' && doc.raw) {
+      // refaz o texto sem reabrir o PDF e volta para a mesma página
+      const cp = currentPageIndex();
+      stop(true);
+      rebuildText();
+      buildViews();
+      goToPage(cp + 1);
+      say(S.skipFurniture ? 'Cabeçalhos, rodapés e números de página serão pulados.' : 'Cabeçalhos, rodapés e números de página serão lidos.');
+    }
     if (['rate', 'pitch', 'volume', 'voice'].includes(changed)) restartIfPlaying();
     if (['fontSize', 'lineHeight', 'maxWidth', 'fontFamily', 'letterSpacing', 'wordSpacing'].includes(changed) && doc.pdf) estimateTextHeights();
     requestOverlay(true);
@@ -1026,8 +1399,8 @@
         S.voice = e.target.value;
         refreshVoiceUi();
         applySettings('voice');
-        const eff = effectiveVoice();
-        say('Voz: ' + (S.voice === 'auto' ? 'automática, ' : '') + (eff ? shortName(eff) : 'nenhuma'));
+        const eff = Voz.effective();
+        say('Voz: ' + (S.voice === 'auto' ? 'automática, ' : '') + (eff ? Voz.shortName(eff) : 'nenhuma'));
       });
     }
   }
@@ -1040,8 +1413,8 @@
     const el = $(id);
     if (!el) return;
     if (id === 'sync') {
-      setSync(syncFor(effectiveVoice()) + dir);
-      say('Correção de atraso: ' + syncFor(effectiveVoice()) + '%');
+      setSync(Voz.syncFor(Voz.effective()) + dir);
+      say('Correção de atraso: ' + Voz.syncFor(Voz.effective()) + '%');
       return;
     }
     const key = SLIDER_KEY[id] || id;
@@ -1136,9 +1509,9 @@
       say('Configurações restauradas');
     };
     $('btnTestVoice').onclick = () => {
-      if (!synth) return;
+      if (!Voz.available) return;
       pause(true);
-      synth.speak(makeUtterance('Olá! Esta é a voz que vai ler os seus documentos.'));
+      Voz.test('Olá! Esta é a voz que vai ler os seus documentos.');
     };
     $('pageInput').addEventListener('change', (e) => goToPage(parseInt(e.target.value, 10) || 1));
 
@@ -1249,7 +1622,7 @@
       }
     });
 
-    window.addEventListener('beforeunload', () => { if (synth) synth.cancel(); if (doc.key && R.cur >= 0) store.set(doc.key, String(R.cur)); });
+    window.addEventListener('beforeunload', () => { Voz.cancel(); savePosition(); });
   }
 
   // ================================================================== INÍCIO
@@ -1259,11 +1632,15 @@
   applySettings();
   applyView();
   updatePlayBtn();
-  if (synth) {
+  // gancho de depuração: só existe ao abrir com index.html?debug
+  if (/[?&]debug\b/.test(location.search)) window.__leitor = { doc, R, S, Voz, buildChunk, chunkProvider, speakForm, wordText };
+
+  if (Voz.available) {
     loadVoices();
-    synth.addEventListener ? synth.addEventListener('voiceschanged', loadVoices) : (synth.onvoiceschanged = loadVoices);
+    loadNeuralVoices();
+    Voz.onVoicesChanged(loadVoices);
     window.addEventListener('online', () => {
-      failedOnline.clear();
+      Voz.clearFailed();
       say('Internet conectada: vozes online disponíveis.');
       voiceMaybeChanged();
     });

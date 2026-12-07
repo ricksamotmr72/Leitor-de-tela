@@ -2,9 +2,11 @@ LEITOR DE PDF ACESSÍVEL
 =======================
 
 COMO ABRIR
-  Dê dois cliques em "Abrir Leitor.bat" (ou abra o index.html no Edge ou no Chrome).
-  Depois clique em "Abrir PDF" ou arraste o arquivo para a janela.
+  Dê dois cliques em "Abrir Leitor.bat". Depois clique em "Abrir PDF" ou arraste o arquivo.
   Não precisa de internet nem de instalação.
+  O .bat liga um pequeno servidor que só funciona neste computador (http://localhost:8765),
+  necessário para a voz neural. Ele se desliga sozinho 15 minutos depois de fechar o leitor.
+  Abrir o index.html direto também funciona, mas sem a voz neural.
 
 O QUE ELE FAZ
   - Lê o PDF em voz alta e marca a palavra que está sendo lida (e a frase inteira)
@@ -16,6 +18,10 @@ O QUE ELE FAZ
   - Régua de leitura: escurece a tela e deixa só uma faixa visível
   - Temas: claro, escuro, sépia e dois de alto contraste; inverter cores; tons de cinza
   - Lembra onde você parou em cada arquivo e guarda suas preferências
+  - Pula cabeçalhos, rodapés e números de página repetidos (dá para desligar em Ajustes)
+  - Prepara o texto para a voz: junta palavras hifenizadas ("membra-na" vira "membrana"),
+    não corta frases na troca de página, faz pausa em títulos e itens de lista e não lê
+    pontilhados de sumário, chamadas de nota ([12], ¹) nem endereços inteiros de sites
 
 ATALHOS
   Espaço = ler/pausar   Esc = parar        Setas esquerda/direita = frase anterior/próxima
@@ -25,10 +31,17 @@ ATALHOS
 
 VOZES
   Escolha a voz no menu 🗣 da barra superior (já mostra só português do Brasil).
-  - "Neste computador": funcionam sem internet.
+  - "Neural — natural e sem internet": voz Faber (Piper), bem mais natural que as do Windows
+    e funciona offline. Na primeira leitura leva alguns segundos para carregar.
+  - "Neste computador": vozes do Windows, funcionam sem internet.
   - "Online — mais realistas" (★ = voz neural "Natural"): aparecem no Microsoft Edge com internet.
-  - "Automática": usa a melhor voz online quando há conexão e troca sozinha para a voz do
-    computador se a internet cair (e volta quando a conexão retorna).
+  - "Automática": usa a melhor voz online quando há conexão; sem internet, usa a voz neural
+    (ou a do computador) e volta para a online quando a conexão retorna.
+  Mais vozes neurais em português (todas masculinas): cadu e jeff, em
+  https://huggingface.co/rhasspy/piper-voices/tree/main/pt/pt_BR — baixe os arquivos .onnx e
+  .onnx.json para a pasta "vozes" e elas aparecem no menu.
+  Créditos: Piper (OHF-Voice, MIT), voz Faber (dados CC0), onnxruntime-web (Microsoft, MIT),
+  espeak-ng (GPL v3).
   Para instalar mais vozes no computador:
   Configurações do Windows > Hora e idioma > Fala > Adicionar vozes.
 
