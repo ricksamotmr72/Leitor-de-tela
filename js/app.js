@@ -177,7 +177,8 @@
 
       $('pageTotal').textContent = '/ ' + pdf.numPages;
       $('pageInput').max = pdf.numPages;
-      document.title = file.name + ' — Leitor de PDF';
+      document.title = file.name + ' — Leitor Acessível';
+      $('docName').textContent = file.name; $('docName').title = file.name;
 
       let msg = `Documento aberto: ${file.name}, ${pdf.numPages} página${pdf.numPages > 1 ? 's' : ''}.`;
       const emptyPages = doc.pages.filter((p) => p.firstWord === p.lastWord).length;
@@ -1457,7 +1458,7 @@
     const on = Voz.isOnline();
     const badge = $('netBadge');
     badge.className = 'net-badge ' + (on ? 'online' : 'offline');
-    badge.textContent = on ? '🌐 Online' : '💻 Offline';
+    badge.textContent = on ? 'Online' : 'Offline';
     badge.title = on ? 'Conectado: vozes online disponíveis' : 'Sem internet: usando vozes do computador';
 
     const warn = $('voiceWarn');
@@ -1474,7 +1475,7 @@
     } else warn.hidden = true;
 
     $('voiceInfo').textContent = eff
-      ? `🗣 ${Voz.shortName(eff)} ${Voz.isOnlineVoice(eff) ? '(online)' : '(offline)'}`
+      ? `Voz: ${Voz.shortName(eff)}${Voz.isOnlineVoice(eff) ? " (online)" : /internet/i.test(eff.name) ? "" : " (sem internet)"}`
       : (Voz.available ? 'Nenhuma voz encontrada' : 'Navegador sem suporte a voz');
   }
 
@@ -1672,7 +1673,7 @@
 
   function updatePlayBtn() {
     const b = $('btnPlay');
-    b.innerHTML = R.playing ? '⏸ <span>Pausar</span>' : '▶ <span>Ler</span>';
+    b.innerHTML = `<svg class="ic" aria-hidden="true"><use href="#i-${R.playing ? 'pause' : 'play'}"/></svg><span>${R.playing ? 'Pausar' : 'Ler'}</span>`;
     b.setAttribute('aria-label', R.playing ? 'Pausar' : 'Ler');
   }
 
@@ -1865,6 +1866,7 @@
     }
     $('rate').value = S.rate; $('rate2').value = S.rate;
     $('rateOut').textContent = $('rateOut2').textContent = FMT.rate(S.rate);
+    $('fontTop').value = S.fontFamily; $('fontTop').style.fontFamily = S.fontFamily; // seletor da barra, na própria fonte
     $('btnLens').setAttribute('aria-pressed', S.lens);
     $('btnRuler').setAttribute('aria-pressed', S.ruler);
     $('btnInvert').setAttribute('aria-pressed', S.invert);
@@ -1907,6 +1909,19 @@
     }
   }
 
+  /** Troca o tipo de letra e anuncia (barra, Ajustes ou tecla F). */
+  function setFont(v) {
+    setSetting('fontFamily', v);
+    const o = [...$('fontFamily').options].find((x) => x.value === v);
+    say('Fonte ' + (o ? o.textContent : v) + (S.view === 'pdf' ? '. A fonte vale no modo Texto (tecla M).' : ''));
+  }
+  /** Próxima fonte da lista (tecla F; Shift+F volta). */
+  function cycleFont(dir) {
+    const opts = [...$('fontFamily').options].map((o) => o.value);
+    const i = opts.indexOf(S.fontFamily);
+    setFont(opts[(i + dir + opts.length) % opts.length]);
+  }
+
   function bindSettings() {
     for (const [k, type] of Object.entries(BIND)) {
       const el = $(k);
@@ -1916,6 +1931,13 @@
       });
     }
     for (const id of ['rate', 'rate2']) $(id).addEventListener('input', (e) => setSetting('rate', parseFloat(e.target.value)));
+    // seletor de fonte da barra: mesmas opções dos Ajustes, cada uma escrita na própria fonte
+    for (const o of $('fontFamily').options) {
+      const c = o.cloneNode(true);
+      c.style.fontFamily = o.value;
+      $('fontTop').appendChild(c);
+    }
+    $('fontTop').addEventListener('change', (e) => setFont(e.target.value));
     $('sync').addEventListener('input', (e) => setSync(parseInt(e.target.value, 10)));
     for (const id of ['voice', 'voiceTop']) {
       $(id).addEventListener('change', (e) => {
@@ -2004,7 +2026,7 @@
 
   // ================================================================== EVENTOS
   function bindUi() {
-    $('btnOpen').onclick = () => $('fileInput').click();
+    for (const id of ['btnOpen', 'btnOpenHero', 'dropCard']) $(id).onclick = () => $('fileInput').click();
     $('fileInput').onchange = (e) => { openFile(e.target.files[0]); e.target.value = ''; };
     $('btnPlay').onclick = togglePlay;
     $('btnStop').onclick = () => stop();
@@ -2152,6 +2174,7 @@
             case 'r': $('btnRuler').click(); break;
             case 'i': $('btnInvert').click(); break;
             case 't': $('btnTheme').click(); break;
+            case 'f': cycleFont(e.shiftKey ? -1 : 1); break;
             case 's': toggleSettings(); break;
             case 'o': $('fileInput').click(); break;
             default: return;

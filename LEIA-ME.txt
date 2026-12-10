@@ -1,5 +1,5 @@
-LEITOR DE PDF ACESSÍVEL
-=======================
+LEITOR ACESSÍVEL — leitura inclusiva de PDFs
+=============================================
 
 COMO ABRIR
   Dê dois cliques em "Abrir Leitor.bat". Depois clique em "Abrir PDF" ou arraste o arquivo.
@@ -12,7 +12,8 @@ O QUE ELE FAZ
   - Lê o PDF em voz alta e marca a palavra que está sendo lida (e a frase inteira)
   - Clique em qualquer palavra para começar a ler a partir dela
   - Modo Texto: o texto do PDF é reorganizado e você escolhe tamanho da fonte, tipo de
-    letra (inclui a OpenDyslexic, feita para dislexia), espaçamento entre linhas, letras e palavras,
+    letra (no menu 🔤 da barra ou tecla F; inclui a OpenDyslexic, feita para dislexia),
+    espaçamento entre linhas, letras e palavras,
     e a largura da coluna
   - Modo PDF: mostra o documento original com zoom, e a marcação acompanha a leitura
   - Lupa: segue o mouse ou a palavra que está sendo lida (círculo, retângulo ou faixa)
@@ -46,7 +47,8 @@ IMAGENS
 ATALHOS
   Espaço = ler/pausar   Esc = parar        Setas esquerda/direita = frase anterior/próxima
   + / -  = fonte (ou zoom)  [ / ] = velocidade  PageUp/PageDown = página
-  M = Texto/PDF   L = lupa   R = régua   I = inverter   T = tema   S = ajustes   ? = ajuda
+  M = Texto/PDF   L = lupa   R = régua   I = inverter   T = tema   F = fonte (Shift+F volta)
+  S = ajustes   ? = ajuda
   Alt + rodinha do mouse = aumento da lupa
 
 VOZES
