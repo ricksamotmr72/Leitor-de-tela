@@ -12,7 +12,8 @@ O QUE ELE FAZ
   - Lê o PDF em voz alta e marca a palavra que está sendo lida (e a frase inteira)
   - Clique em qualquer palavra para começar a ler a partir dela
   - Modo Texto: o texto do PDF é reorganizado e você escolhe tamanho da fonte, tipo de
-    letra, espaçamento entre linhas, letras e palavras, e a largura da coluna
+    letra (inclui a OpenDyslexic, feita para dislexia), espaçamento entre linhas, letras e palavras,
+    e a largura da coluna
   - Modo PDF: mostra o documento original com zoom, e a marcação acompanha a leitura
   - Lupa: segue o mouse ou a palavra que está sendo lida (círculo, retângulo ou faixa)
   - Régua de leitura: escurece a tela e deixa só uma faixa visível
@@ -61,7 +62,8 @@ VOZES
   https://huggingface.co/rhasspy/piper-voices/tree/main/pt/pt_BR — baixe os arquivos .onnx e
   .onnx.json para a pasta "vozes" e elas aparecem no menu.
   Créditos: Piper (OHF-Voice, MIT), voz Faber (dados CC0), onnxruntime-web (Microsoft, MIT),
-  espeak-ng (GPL v3), pdf-lib (MIT, usada para gravar as descrições de imagens).
+  espeak-ng (GPL v3), pdf-lib (MIT, usada para gravar as descrições de imagens),
+  fonte OpenDyslexic (Abbie Gonzalez, SIL Open Font License 1.1 — lib/fontes/OpenDyslexic-OFL.txt).
   Para instalar mais vozes no computador:
   Configurações do Windows > Hora e idioma > Fala > Adicionar vozes.
 

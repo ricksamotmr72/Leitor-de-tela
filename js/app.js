@@ -1887,6 +1887,10 @@
     }
     if (['rate', 'pitch', 'volume', 'voice'].includes(changed)) restartIfPlaying();
     if (['fontSize', 'lineHeight', 'maxWidth', 'fontFamily', 'letterSpacing', 'wordSpacing'].includes(changed) && doc.pdf) estimateTextHeights();
+    // fonte incluída no leitor (OpenDyslexic): carrega na hora em que é escolhida; ao chegar, refaz as medidas
+    if (/OpenDyslexic/.test(S.fontFamily) && document.fonts && !document.fonts.check('1em OpenDyslexic')) {
+      document.fonts.load('1em OpenDyslexic').then(() => { if (doc.pdf) estimateTextHeights(); requestOverlay(true); }).catch(() => {});
+    }
     requestOverlay(true);
     saveSettings();
   }

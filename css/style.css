@@ -1,3 +1,9 @@
+/* OpenDyslexic (SIL Open Font License 1.1 — ver lib/fontes/OpenDyslexic-OFL.txt), incluída para funcionar sem internet */
+@font-face { font-family: 'OpenDyslexic'; src: url('../lib/fontes/OpenDyslexic-Regular.woff2') format('woff2'); font-weight: normal; font-style: normal; font-display: swap; }
+@font-face { font-family: 'OpenDyslexic'; src: url('../lib/fontes/OpenDyslexic-Bold.woff2') format('woff2'); font-weight: bold; font-style: normal; font-display: swap; }
+@font-face { font-family: 'OpenDyslexic'; src: url('../lib/fontes/OpenDyslexic-Italic.woff2') format('woff2'); font-weight: normal; font-style: italic; font-display: swap; }
+@font-face { font-family: 'OpenDyslexic'; src: url('../lib/fontes/OpenDyslexic-Bold-Italic.woff2') format('woff2'); font-weight: bold; font-style: italic; font-display: swap; }
+
 :root {
   --font-size: 24px;
   --font-family: Verdana, Geneva, sans-serif;
